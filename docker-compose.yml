@@ -1,0 +1,16 @@
+services:
+  eve:
+    build: .
+    image: ghcr.io/umushiumushi/eve:latest
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - eve-data:/app/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "process.exit(0)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  eve-data:

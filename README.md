@@ -1,0 +1,139 @@
+[![Version][version-shield]](version-url)
+[![Issues][issues-shield]][issues-url]
+<center><img src="https://capsule-render.vercel.app/api?type=venom&height=200&color=gradient&text=Eve&reversal=false&animation=fadeIn"/></center>
+
+# Discord Event And Thread Bot
+
+Eve is a Discord bot for small-to-mid community servers (~20-100 members) that turns event announcements into organized threads with one click. When someone posts an event in a watched channel and mentions a configured role, Eve parses the message, shows the poster an editable preview, and on confirmation creates a thread, a Discord Scheduled Event, and links everything together. It also tracks emoji reactions to auto-pull interested users into the thread.
+
+## Features
+
+- **One-click event creation** — Post a message mentioning the trigger role, click the setup button, and Eve handles the rest
+- **Smart event parsing** — Uses [chrono-node](https://github.com/wanasit/chrono) and [compromise](https://github.com/spencermountain/compromise) to extract dates, times, titles, and locations from natural language
+- **Ephemeral setup flow** — Only the event creator and mods see the setup UI; the channel stays clean
+- **Discord Scheduled Events** — Automatically creates a linked scheduled event with countdown
+- **Reaction tracking** — React with the RSVP emoji and get auto-added to the event thread
+- **Image support** — Auto-detects images from the original message for the scheduled event cover
+- **Voice channel events** — Support for both address-based and voice channel locations
+- **Interactive setup wizard** — Configure channels, role, timezone, and emoji in one screen
+
+## Commands
+
+All commands are subcommands under `/eve` and require the `ManageGuild` permission.
+
+| Command | Description |
+|---|---|
+| `/eve setup` | Interactive setup wizard |
+| `/eve channel add #channel` | Register an event channel |
+| `/eve channel remove #channel` | Unregister an event channel |
+| `/eve channel list` | Show all watched channels |
+| `/eve role set @role` | Set the trigger role |
+| `/eve emoji set` | Set the default RSVP emoji |
+| `/eve timezone set` | Set the server default timezone (25 major timezones) |
+| `/eve status` | Show current configuration |
+
+## How It Works
+
+### Auto-Detection
+
+1. **Someone posts** an event message in a watched channel, mentioning the trigger role
+2. **Eve replies** with a minimal public message: "Event detected!" with a setup button
+3. **The poster (or a mod) clicks** the button and sees a private preview with parsed event details
+4. **They can edit** the title, date, time, location, timezone, and image
+5. **On confirm**, Eve creates a thread on the original message, a Discord Scheduled Event, and links them together
+6. **Reactions** with the RSVP emoji auto-add users to the thread
+
+### Context Menu Commands
+
+You can also create events manually by right-clicking any message:
+
+1. **Right-click a message** → Apps → **Create Event**
+2. **Eve shows** a private preview with parsed event details — no public "Event detected" message is posted
+3. The rest of the flow is the same: edit, confirm, and Eve creates the thread and scheduled event
+
+This works on any message in the server, regardless of channel or role — useful for turning any post into an event after the fact.
+
+## Self-Hosting
+
+### Prerequisites
+
+- Node.js 20+
+- A Discord bot token with the **Message Content** privileged intent enabled
+
+### Discord Setup
+
+1. Create a Discord application at https://discord.com/developers/applications
+2. Create a bot and enable the **Message Content** privileged intent
+3. Generate an invite link with these permissions:
+   - Send Messages
+   - Create Public Threads
+   - Manage Threads
+   - Add Reactions
+   - Read Message History
+   - Manage Events
+   - Use External Emojis
+
+### Running with Docker (recommended)
+
+```bash
+docker run -d --env-file .env --name eve ghcr.io/UmushiUmushi/eve:latest
+```
+
+Or with Docker Compose:
+
+```bash
+docker compose up -d
+```
+
+### Running from Source
+
+```bash
+git clone https://github.com/UmushiUmushi/eve.git
+cd eve
+cp .env.example .env
+# Edit .env with your DISCORD_TOKEN and DISCORD_CLIENT_ID
+npm install
+npm run build
+npm start
+```
+
+### Environment Variables
+
+| Variable | Required | Description |
+|---|---|---|
+| `DISCORD_TOKEN` | Yes | Bot token from Discord developer portal |
+| `DISCORD_CLIENT_ID` | Yes | Application ID for command registration |
+
+Slash commands are registered automatically on bot startup.
+
+## Development
+
+```bash
+npm run dev       # Hot-reload development server
+npm run build     # Type-check and compile
+npm test          # Run tests
+npm run lint      # Lint
+```
+
+## Tech Stack
+
+- **TypeScript** with discord.js v14
+- **SQLite** via better-sqlite3 (no external database needed)
+- **chrono-node** for natural language date/time parsing
+- **compromise** for NLP-based title and location extraction
+- **Docker** multi-stage builds for production
+
+## Future Ideas (not in v1)
+
+- Pluggable LLM-based event parser (local Ollama, OpenAI, Anthropic)
+- RSVP count display / attendee list command
+- Recurring events
+- Event reminders
+- Web dashboard
+- Multi-role support
+- Event templates
+
+[version-shield]: https://img.shields.io/github/v/release/UmushiUmushi/Eve?style=for-the-badge&label=latest
+[version-url]: https://github.com/UmushiUmushi/Eve/releases
+[issues-shield]: https://img.shields.io/github/issues/UmushiUmushi/Eve?style=for-the-badge
+[issues-url]: https://github.com/UmushiUmushi/Eve/issues
