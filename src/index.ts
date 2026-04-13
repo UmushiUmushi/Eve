@@ -7,20 +7,21 @@ import {
   Routes,
   Events,
 } from 'discord.js';
-import { eveCommand, handleEveCommand } from './commands/eve-commands.js';
+import { eveCommand, handleEveCommand } from './commands/general.js';
 import { createEventContextMenu, handleCreateEventContextMenu, deleteEventContextMenu, handleDeleteEventContextMenu } from './commands/context-menus.js';
-import { handleMessage } from './listeners/detection.js';
-import { handleButton, handleModal, handleLocationTypeSelect } from './listeners/event-creation.js';
 import {
   handleSetupChannelSelect,
   handleSetupRoleSelect,
   handleSetupTimezoneSelect,
   handleSetupConfirm,
-} from './listeners/setup.js';
-import { handleReactionAdd } from './listeners/reaction.js';
-import { handleMessageDelete, handleScheduledEventDelete } from './listeners/cleanup.js';
-import { startPruning, stopPruning } from './services/pruning.js';
-import { getAllPendingDetections, removePendingDetection, closeDatabase } from './config/database.js';
+} from './commands/setup.js';
+import { handleMessage, handleMessageDelete } from './events/detect.js';
+import { handleButton, handleModal, handleLocationTypeSelect } from './events/preview.js';
+import { handleReactionAdd, handleScheduledEventUserAdd } from './events/rsvp.js';
+import { handleDeleteButton, handleDeleteModal, handleScheduledEventDelete, handleThreadDelete } from './events/delete.js';
+import { startPruning, stopPruning } from './util/pruning.js';
+import { getAllPendingDetections, removePendingDetection } from './database/queries.js';
+import { closeDatabase } from './database/connection.js';
 
 const token = process.env.DISCORD_TOKEN;
 const clientId = process.env.DISCORD_CLIENT_ID;
@@ -100,11 +101,17 @@ client.on(Events.InteractionCreate, async (interaction) => {
   } else if (interaction.isButton()) {
     if (interaction.customId === 'eve_setup_confirm') {
       await handleSetupConfirm(interaction);
+    } else if (interaction.customId.startsWith('eve_del')) {
+      await handleDeleteButton(interaction);
     } else {
       await handleButton(interaction);
     }
   } else if (interaction.isModalSubmit()) {
-    await handleModal(interaction);
+    if (interaction.customId.startsWith('eve_delmodal_')) {
+      await handleDeleteModal(interaction);
+    } else {
+      await handleModal(interaction);
+    }
   } else if (interaction.isChannelSelectMenu() && interaction.customId === 'eve_setup_channels') {
     await handleSetupChannelSelect(interaction);
   } else if (interaction.isRoleSelectMenu() && interaction.customId === 'eve_setup_role') {
@@ -121,12 +128,16 @@ client.on(Events.InteractionCreate, async (interaction) => {
 // Message handler (event detection)
 client.on(Events.MessageCreate, handleMessage);
 
-// Reaction handler (auto-add to thread)
+// Reaction handler (RSVP tracking)
 client.on(Events.MessageReactionAdd, handleReactionAdd);
+
+// Scheduled event interest tracking (RSVP via "Interested")
+client.on(Events.GuildScheduledEventUserAdd, handleScheduledEventUserAdd);
 
 // Cleanup handlers (orphan detection)
 client.on(Events.MessageDelete, handleMessageDelete);
 client.on(Events.GuildScheduledEventDelete, handleScheduledEventDelete);
+client.on(Events.ThreadDelete, handleThreadDelete);
 
 // Graceful shutdown
 function shutdown(signal: string): void {

@@ -45,3 +45,17 @@ export interface GuildConfig {
   default_emoji: string;
   timezone: string;
 }
+
+export interface DeleteFlowInfo {
+  eventTitle: string;
+  eventContent: string;       // Message content or scheduled event description
+  authorDisplay: string;      // Display name of the original event author
+  messageUrl: string | null;  // null if message was deleted
+  eventUrl: string | null;    // null if no scheduled event
+}
+
+export interface PendingDeletion {
+  tracked: TrackedEvent;
+  info: DeleteFlowInfo;
+  detectionMessageId?: string; // Public cleanup prompt (from auto-detection)
+}

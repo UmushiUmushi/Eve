@@ -1,6 +1,6 @@
 import * as chrono from 'chrono-node';
 import nlp from 'compromise';
-import { ParsedEventDetails } from '../types/index.js';
+import { ParsedEventDetails } from '../types.js';
 
 export function parseEventMessage(content: string, _serverTimezone: string, displayName?: string): ParsedEventDetails {
   const location = parseLocation(content);

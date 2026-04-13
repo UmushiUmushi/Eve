@@ -5,19 +5,22 @@ import {
   MessageFlags,
   PermissionFlagsBits,
 } from 'discord.js';
-import { getGuildConfig, getTrackedEventByMessage, removeTrackedEvent } from '../config/database.js';
-import { parseEventMessage } from '../parsers/event-parser.js';
-import { pendingEvents } from '../listeners/detection.js';
-import { buildPreviewPayload } from '../listeners/event-creation.js';
+import { getGuildConfig, getTrackedEventByMessage } from '../database/queries.js';
+import { parseEventMessage } from '../parser/event-parser.js';
+import { pendingEvents } from '../events/state.js';
+import { buildPreviewPayload } from '../events/preview.js';
+import { startDeleteFlow } from '../events/state.js';
+import { buildDeleteModal } from '../events/delete.js';
 
 export const createEventContextMenu = new ContextMenuCommandBuilder()
   .setName('Create Event')
-  .setType(ApplicationCommandType.Message);
+  .setType(ApplicationCommandType.Message)
+  .setDefaultMemberPermissions(PermissionFlagsBits.CreateEvents);
 
 export const deleteEventContextMenu = new ContextMenuCommandBuilder()
   .setName('Delete Event')
   .setType(ApplicationCommandType.Message)
-  .setDefaultMemberPermissions(PermissionFlagsBits.ManageEvents);
+  .setDefaultMemberPermissions(PermissionFlagsBits.CreateEvents);
 
 export async function handleDeleteEventContextMenu(
   interaction: MessageContextMenuCommandInteraction,
@@ -35,50 +38,66 @@ export async function handleDeleteEventContextMenu(
     return;
   }
 
-  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-
-  const results: string[] = [];
-
-  // Delete the scheduled event
-  if (tracked.scheduled_event_id) {
-    try {
-      const scheduledEvent = await interaction.guild.scheduledEvents.fetch(tracked.scheduled_event_id);
-      await scheduledEvent.delete();
-      results.push('Scheduled event deleted');
-    } catch {
-      results.push('Scheduled event already deleted or inaccessible');
-    }
+  // Only the event creator or mods can delete
+  const isCreator = interaction.user.id === tracked.created_by;
+  const isMod = interaction.memberPermissions?.has(PermissionFlagsBits.ManageEvents) ?? false;
+  if (!isCreator && !isMod) {
+    await interaction.reply({
+      content: '-# You don\'t have permission to delete this event. Only the event creator or users with Manage Events permission can do this.',
+      ephemeral: true,
+    });
+    return;
   }
 
-  // Delete the thread
+  // Gather event info for the delete modal
+  const guildId = interaction.guild.id;
+  const msgUrl = `https://discord.com/channels/${guildId}/${tracked.channel_id}/${tracked.message_id}`;
+
+  let eventUrl: string | null = null;
+  if (tracked.scheduled_event_id) {
+    eventUrl = `https://discord.com/events/${guildId}/${tracked.scheduled_event_id}`;
+  }
+
+  // Get thread name for the title (strip 🗓️ prefix)
+  let eventTitle = 'Event';
   try {
     const thread = await interaction.guild.channels.fetch(tracked.thread_id);
     if (thread?.isThread()) {
-      await thread.delete();
-      results.push('Thread deleted');
+      eventTitle = thread.name.replace(/^🗓️\s*/, '');
     }
   } catch {
-    results.push('Thread already deleted or inaccessible');
+    // Thread may be gone
   }
 
-  // Delete the original message
+  // Get author display name
+  let authorDisplay = 'Unknown user';
   try {
-    const channel = await interaction.guild.channels.fetch(tracked.channel_id);
-    if (channel?.isTextBased() && 'messages' in channel) {
-      const msg = await channel.messages.fetch(tracked.message_id);
-      await msg.delete();
-      results.push('Message deleted');
-    }
+    const member = await interaction.guild.members.fetch(tracked.created_by);
+    authorDisplay = member.displayName;
   } catch {
-    results.push('Message already deleted or inaccessible');
+    try {
+      const user = await interaction.client.users.fetch(tracked.created_by);
+      authorDisplay = user.displayName;
+    } catch {
+      // Fall back to "Unknown user"
+    }
   }
 
-  // Remove from database
-  removeTrackedEvent(tracked.message_id);
-
-  await interaction.editReply({
-    content: `-# ✅ Event cleaned up:\n${results.map((r) => `-# • ${r}`).join('\n')}`,
+  startDeleteFlow(tracked, {
+    eventTitle,
+    eventContent: message.content || 'No content',
+    authorDisplay,
+    messageUrl: msgUrl,
+    eventUrl,
   });
+
+  const modal = buildDeleteModal(message.id);
+  if (!modal) {
+    await interaction.reply({ content: '-# Failed to start delete flow.', ephemeral: true });
+    return;
+  }
+
+  await interaction.showModal(modal);
 }
 
 export async function handleCreateEventContextMenu(
@@ -104,6 +123,12 @@ export async function handleCreateEventContextMenu(
   // Check if there's already a pending event for this message
   if (pendingEvents.has(message.id)) {
     await interaction.reply({ content: '-# An event is already being set up for this message.', ephemeral: true });
+    return;
+  }
+
+  // Check if this message already has a tracked event
+  if (getTrackedEventByMessage(message.id)) {
+    await interaction.reply({ content: '-# This message already has an event.', ephemeral: true });
     return;
   }
 

@@ -1,4 +1,4 @@
-import { getExpiredTrackedEvents, removeTrackedEvent } from '../config/database.js';
+import { getExpiredTrackedEvents, removeTrackedEvent } from '../database/queries.js';
 
 const PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000; // every 6 hours
 const PRUNE_AFTER_DAYS = 7; // remove events 7 days after they ended

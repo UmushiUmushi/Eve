@@ -1,24 +1,4 @@
-import Database from 'better-sqlite3';
-import fs from 'fs';
-import path from 'path';
-import { runMigrations } from './migrator.js';
-import { migrations } from './migrations/index.js';
-
-const DB_PATH = path.join(process.cwd(), 'data', 'eve.db');
-
-let db: Database.Database;
-
-export function getDatabase(): Database.Database {
-  if (!db) {
-    const dir = path.dirname(DB_PATH);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-
-    db = new Database(DB_PATH);
-    db.pragma('journal_mode = WAL');
-    runMigrations(db, migrations);
-  }
-  return db;
-}
+import { getDatabase } from './connection.js';
 
 // --- Guild Config ---
 
@@ -138,6 +118,12 @@ export function getTrackedEventByScheduledEvent(scheduledEventId: string): Track
     .get(scheduledEventId) as TrackedEventRow | undefined;
 }
 
+export function getTrackedEventByThread(threadId: string): TrackedEventRow | undefined {
+  return getDatabase()
+    .prepare('SELECT * FROM tracked_events WHERE thread_id = ?')
+    .get(threadId) as TrackedEventRow | undefined;
+}
+
 export function removeTrackedEvent(messageId: string): boolean {
   const result = getDatabase()
     .prepare('DELETE FROM tracked_events WHERE message_id = ?')
@@ -206,10 +192,4 @@ export function getAllPendingDetections() {
     original_message_id: string;
     created_at: string;
   }[];
-}
-
-export function closeDatabase(): void {
-  if (db) {
-    db.close();
-  }
 }

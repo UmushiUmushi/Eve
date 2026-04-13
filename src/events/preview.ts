@@ -19,11 +19,14 @@ import {
   TextInputStyle,
 } from 'discord.js';
 import type { TextDisplayComponentData, SeparatorComponentData, SectionComponentData, ThumbnailComponentData } from 'discord.js';
-import { pendingEvents, cancelCleanup } from './detection.js';
-import { removePendingDetection } from '../config/database.js';
-import { createEvent } from '../services/event-service.js';
-import { getTimezoneLabel, TIMEZONES } from '../config/timezones.js';
-import { PendingEvent } from '../types/index.js';
+import { pendingEvents } from './state.js';
+import { cancelCleanup } from './detect.js';
+import { removePendingDetection } from '../database/queries.js';
+import { createEvent } from './create.js';
+import { getTimezoneLabel, TIMEZONES } from '../util/timezones.js';
+import { PendingEvent } from '../types.js';
+import { handleInteractionError, EventExpiredError } from '../util/errors.js';
+import { formatCreateResult } from './create.js';
 
 const sep: SeparatorComponentData = {
   type: ComponentType.Separator,
@@ -173,7 +176,7 @@ export async function handleLocationTypeSelect(interaction: StringSelectMenuInte
   const pending = pendingEvents.get(messageId);
 
   if (!pending) {
-    await interaction.reply({ content: '-# This event setup has expired.', ephemeral: true });
+    await handleInteractionError(interaction, new EventExpiredError());
     return;
   }
 
@@ -198,14 +201,33 @@ export async function handleModal(interaction: ModalSubmitInteraction): Promise<
   const pending = pendingEvents.get(messageId);
 
   if (!pending) {
-    await interaction.reply({ content: '-# This event setup has expired.', ephemeral: true });
+    await handleInteractionError(interaction, new EventExpiredError());
+    return;
+  }
+
+  // Read and validate edited values
+  const title = interaction.fields.getTextInputValue('title');
+  const date = interaction.fields.getTextInputValue('date');
+  const time = interaction.fields.getTextInputValue('time');
+
+  // Validate date format and value
+  const dateError = validateDate(date);
+  if (dateError) {
+    await interaction.reply({ content: `-# ${dateError}`, ephemeral: true });
+    return;
+  }
+
+  // Validate time format and value
+  const timeError = validateTime(time);
+  if (timeError) {
+    await interaction.reply({ content: `-# ${timeError}`, ephemeral: true });
     return;
   }
 
   // Update pending event with edited values
-  pending.parsedDetails.title = interaction.fields.getTextInputValue('title');
-  pending.parsedDetails.date = interaction.fields.getTextInputValue('date');
-  pending.parsedDetails.time = interaction.fields.getTextInputValue('time');
+  pending.parsedDetails.title = title;
+  pending.parsedDetails.date = date;
+  pending.parsedDetails.time = time;
 
   // Timezone
   const tzValues = interaction.fields.getStringSelectValues('timezone');
@@ -243,7 +265,7 @@ async function handleSetup(interaction: ButtonInteraction): Promise<void> {
   const pending = pendingEvents.get(messageId);
 
   if (!pending) {
-    await interaction.reply({ content: '-# This event setup has expired.', ephemeral: true });
+    await handleInteractionError(interaction, new EventExpiredError());
     return;
   }
 
@@ -256,6 +278,17 @@ async function handleSetup(interaction: ButtonInteraction): Promise<void> {
     return;
   }
 
+  // Delete the detection message immediately — the ephemeral flow takes over
+  if (pending.detectionMessageId) {
+    try {
+      await interaction.message.delete();
+    } catch {
+      // Already gone
+    }
+    cancelCleanup(messageId);
+    removePendingDetection(pending.detectionMessageId);
+  }
+
   const payload = buildPreviewPayload(messageId, pending, [MessageFlags.Ephemeral, MessageFlags.IsComponentsV2]);
 
   await interaction.reply(payload);
@@ -266,7 +299,7 @@ async function handleDismiss(interaction: ButtonInteraction): Promise<void> {
   const pending = pendingEvents.get(messageId);
 
   if (!pending) {
-    await interaction.reply({ content: '-# This event setup has expired.', ephemeral: true });
+    await handleInteractionError(interaction, new EventExpiredError());
     return;
   }
 
@@ -277,6 +310,8 @@ async function handleDismiss(interaction: ButtonInteraction): Promise<void> {
     });
     return;
   }
+
+  await interaction.deferUpdate();
 
   // Delete the detection message
   try {
@@ -290,8 +325,6 @@ async function handleDismiss(interaction: ButtonInteraction): Promise<void> {
     removePendingDetection(pending.detectionMessageId);
   }
   pendingEvents.delete(messageId);
-
-  await interaction.reply({ content: '-# 🚫 Event dismissed', ephemeral: true });
 }
 
 async function handleConfirm(interaction: ButtonInteraction): Promise<void> {
@@ -300,12 +333,7 @@ async function handleConfirm(interaction: ButtonInteraction): Promise<void> {
 
   if (!pending) {
     await interaction.deferUpdate();
-    await interaction.editReply({
-      components: [
-        { type: ComponentType.TextDisplay, content: '-# This event setup has expired.' } as TextDisplayComponentData,
-      ],
-      flags: [MessageFlags.IsComponentsV2],
-    });
+    await handleInteractionError(interaction, new EventExpiredError());
     return;
   }
 
@@ -314,26 +342,11 @@ async function handleConfirm(interaction: ButtonInteraction): Promise<void> {
   try {
     const result = await createEvent(pending.originalMessage, pending);
 
-    // Update the public detection message to show the finalized event (if one exists)
-    if (pending.detectionMessageId) {
-      try {
-        const channel = await interaction.client.channels.fetch(pending.channelId);
-        if (channel?.isTextBased() && 'messages' in channel) {
-          const detectionMsg = await channel.messages.fetch(pending.detectionMessageId);
-          await detectionMsg.edit({
-            content: `-# ✅ Event created: 🗓️ ${pending.parsedDetails.title}\n-# RSVP by reacting to the original message with ${pending.emoji}`,
-            components: [],
-          });
-        }
-      } catch {
-        // Detection message may be gone
-      }
-    }
-
-    // Update ephemeral message
+    // Update ephemeral message with result (detection message already deleted at setup time)
+    const content = formatCreateResult(result.threadUrl, result.warnings);
     await interaction.editReply({
       components: [
-        { type: ComponentType.TextDisplay, content: `-# ✅ Event thread created — [Jump to thread](${result.threadUrl})` } as TextDisplayComponentData,
+        { type: ComponentType.TextDisplay, content } as TextDisplayComponentData,
       ],
       flags: [MessageFlags.IsComponentsV2],
     });
@@ -346,12 +359,12 @@ async function handleConfirm(interaction: ButtonInteraction): Promise<void> {
     pendingEvents.delete(messageId);
   } catch (err) {
     console.error('Failed to create event:', err);
-    await interaction.editReply({
-      components: [
-        { type: ComponentType.TextDisplay, content: '-# Failed to create the event. Please try again.' } as TextDisplayComponentData,
-      ],
-      flags: [MessageFlags.IsComponentsV2],
-    });
+    cancelCleanup(messageId);
+    if (pending.detectionMessageId) {
+      removePendingDetection(pending.detectionMessageId);
+    }
+    pendingEvents.delete(messageId);
+    await handleInteractionError(interaction, err);
   }
 }
 
@@ -360,7 +373,7 @@ async function handleEdit(interaction: ButtonInteraction): Promise<void> {
   const pending = pendingEvents.get(messageId);
 
   if (!pending) {
-    await interaction.reply({ content: '-# This event setup has expired.', ephemeral: true });
+    await handleInteractionError(interaction, new EventExpiredError());
     return;
   }
 
@@ -445,7 +458,7 @@ async function handlePictureModal(interaction: ModalSubmitInteraction): Promise<
   const pending = pendingEvents.get(messageId);
 
   if (!pending) {
-    await interaction.reply({ content: '-# This event setup has expired.', ephemeral: true });
+    await handleInteractionError(interaction, new EventExpiredError());
     return;
   }
 
@@ -465,7 +478,7 @@ async function handlePicture(interaction: ButtonInteraction): Promise<void> {
   const pending = pendingEvents.get(messageId);
 
   if (!pending) {
-    await interaction.reply({ content: '-# This event setup has expired.', ephemeral: true });
+    await handleInteractionError(interaction, new EventExpiredError());
     return;
   }
 
@@ -493,39 +506,19 @@ async function handleCancel(interaction: ButtonInteraction): Promise<void> {
 
   if (!pending) {
     await interaction.deferUpdate();
-    await interaction.editReply({
-      components: [
-        { type: ComponentType.TextDisplay, content: '-# This event setup has expired.' } as TextDisplayComponentData,
-      ],
-      flags: [MessageFlags.IsComponentsV2],
-    });
+    await handleInteractionError(interaction, new EventExpiredError());
     return;
   }
 
-  // Delete the public detection message (if one exists)
+  // Detection message already deleted at setup time — just clean up remaining state
   if (pending.detectionMessageId) {
-    try {
-      const channel = await interaction.client.channels.fetch(pending.channelId);
-      if (channel?.isTextBased() && 'messages' in channel) {
-        const detectionMsg = await channel.messages.fetch(pending.detectionMessageId);
-        await detectionMsg.delete();
-      }
-    } catch {
-      // Already gone
-    }
     removePendingDetection(pending.detectionMessageId);
   }
-
   cancelCleanup(messageId);
   pendingEvents.delete(messageId);
 
   await interaction.deferUpdate();
-  await interaction.editReply({
-    components: [
-      { type: ComponentType.TextDisplay, content: '-# 🚫 Event cancelled' } as TextDisplayComponentData,
-    ],
-    flags: [MessageFlags.IsComponentsV2],
-  });
+  await interaction.deleteReply();
 }
 
 function formatTimeDisplay(time: string): string {
@@ -538,6 +531,33 @@ function formatTimeDisplay(time: string): string {
 
 function canManageEvent(interaction: ButtonInteraction, originalAuthorId: string): boolean {
   if (interaction.user.id === originalAuthorId) return true;
-  if (interaction.memberPermissions?.has('ManageGuild')) return true;
+  if (interaction.memberPermissions?.has('ManageEvents')) return true;
   return false;
+}
+
+function validateDate(date: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return 'Invalid date format — use YYYY-MM-DD (e.g. 2026-03-25).';
+  }
+  const [year, month, day] = date.split('-').map(Number);
+  // Construct a Date and verify the components match (catches overflow like month 13, day 32)
+  const d = new Date(year, month - 1, day);
+  if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) {
+    return `Invalid date — ${date} is not a real calendar date.`;
+  }
+  return null;
+}
+
+function validateTime(time: string): string | null {
+  const parts = time.includes('-') ? time.split('-').map((t) => t.trim()) : [time.trim()];
+  for (const part of parts) {
+    if (!/^\d{2}:\d{2}$/.test(part)) {
+      return 'Invalid time format — use HH:mm (e.g. 19:00) or HH:mm-HH:mm (e.g. 19:00-22:00).';
+    }
+    const [h, m] = part.split(':').map(Number);
+    if (h > 23 || m > 59) {
+      return `Invalid time — ${part} is not a valid time.`;
+    }
+  }
+  return null;
 }

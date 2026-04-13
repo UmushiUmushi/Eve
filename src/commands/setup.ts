@@ -28,11 +28,9 @@ import {
   setGuildTimezone,
   getGuildConfig,
   getTriggerRole,
-} from '../config/database.js';
-import { validateEmoji } from '../utils/emoji.js';
-
-import { TIMEZONES, getTimezoneLabel } from '../config/timezones.js';
-export { getTimezoneLabel };
+} from '../database/queries.js';
+import { validateEmoji } from '../util/emoji.js';
+import { TIMEZONES, getTimezoneLabel } from '../util/timezones.js';
 
 // In-memory state for pending setups, keyed by interaction user + guild
 interface SetupState {

@@ -4,36 +4,45 @@ This file contains implementation details and architectural decisions for Claude
 
 ## Project Structure
 
+Organized by feature. The `events/` folder follows the lifecycle top-to-bottom: detect → preview → create → rsvp → delete.
+
 ```
 src/
-├── index.ts              # Bot entry point, client setup, event registration
-├── config/
-│   ├── database.ts       # SQLite connection, queries, getters/setters for all config
+├── index.ts              # Bot entry point, client setup, event wiring, startup, shutdown
+├── types.ts              # Shared TypeScript interfaces (PendingEvent, ParsedEventDetails, DeleteFlowInfo, PendingDeletion, etc.)
+│
+├── database/
+│   ├── connection.ts     # SQLite connection + WAL setup, closeDatabase()
+│   ├── queries.ts        # All getters/setters for guild config, channels, events, detections
 │   ├── migrator.ts       # Migration runner (up/down, checksums, transactions)
-│   ├── migrations/       # Numbered migration files
-│   │   ├── index.ts      # Migration registry (imports + exports all migrations)
-│   │   ├── 001_initial_schema.ts
-│   │   └── 002_add_event_end.ts
-│   └── timezones.ts      # 25 major timezone definitions (UTC-12 to UTC+12)
+│   └── migrations/
+│       ├── index.ts      # Migration registry (imports + exports all migrations)
+│       ├── 001_initial_schema.ts
+│       └── 002_add_event_end.ts
+│
 ├── commands/
-│   ├── eve-commands.ts   # Slash command definitions + handlers
-│   └── context-menus.ts  # Context menu command definitions + handlers
-├── listeners/
-│   ├── cleanup.ts        # Orphan cleanup (messageDelete + scheduledEventDelete)
-│   ├── detection.ts      # Message listener (detects event posts, shows public prompt)
-│   ├── event-creation.ts # Button/modal/select handlers for event setup
-│   ├── reaction.ts       # Reaction listener (auto-add to thread)
-│   └── setup.ts          # /eve setup wizard
-├── services/
-│   ├── event-service.ts  # Core logic: create thread + scheduled event + link them
-│   └── pruning.ts        # Periodic pruning of expired tracked events
-├── parsers/
+│   ├── general.ts        # /eve slash command definitions + handlers (channel, role, emoji, timezone, status)
+│   ├── setup.ts          # /eve setup wizard (state, select/confirm handlers, UI builders)
+│   └── context-menus.ts  # Create Event + Delete Event context menu definitions + handlers
+│
+├── events/               # Core event lifecycle, in order
+│   ├── state.ts          # Shared in-memory state: pendingEvents, pendingDeletions, cleanupTimeouts, startDeleteFlow
+│   ├── detect.ts         # All message detection: create (trigger role mention), delete (tracked message deleted), cleanup timeouts
+│   ├── preview.ts        # Ephemeral preview UI + all pre-confirm interaction handlers (setup, edit, confirm, cancel, picture, location type)
+│   ├── create.ts         # Final creation: scheduled event → thread → DB insert + RSVP reaction (fails entirely if event or thread fails)
+│   ├── rsvp.ts           # RSVP tracking: emoji reactions + scheduled event "Interested" → auto-add user to thread
+│   └── delete.ts         # Delete flow: modal builder, modal submit, cleanup/dismiss button handlers, scheduled event + thread orphan cleanup
+│
+├── parser/
 │   ├── event-parser.ts   # Event parser using chrono-node + compromise
-│   └── __tests__/        # Parser tests
-├── utils/
-│   └── emoji.ts          # Emoji validation (unicode, custom, accessibility checks)
-└── types/
-    └── index.ts          # Shared TypeScript interfaces
+│   └── __tests__/
+│       └── event-parser.test.ts
+│
+└── util/
+    ├── errors.ts         # Unified error handler: typed error classes + user-facing error formatting
+    ├── emoji.ts          # Emoji validation (unicode, custom, accessibility checks)
+    ├── timezones.ts      # 25 major IANA timezone definitions (UTC-12 to UTC+12)
+    └── pruning.ts        # Periodic pruning of expired tracked events (every 6h, 7-day threshold)
 ```
 
 ## Database Schema (SQLite)
@@ -87,11 +96,11 @@ CREATE TABLE pending_detections (
 );
 ```
 
-Use WAL journal mode. Schema is managed via migrations (`src/config/migrations/`), run automatically on startup. Never edit an already-applied migration — add a new one instead.
+Use WAL journal mode. Schema is managed via migrations (`src/database/migrations/`), run automatically on startup. Never edit an already-applied migration — add a new one instead.
 
 ## Event Parser
 
-The parser (`src/parsers/event-parser.ts`) uses **chrono-node** for date/time extraction and **compromise** for NLP-based title and location extraction. It does NOT use hand-rolled regex for date/time parsing.
+The parser (`src/parser/event-parser.ts`) uses **chrono-node** for date/time extraction and **compromise** for NLP-based title and location extraction. It does NOT use hand-rolled regex for date/time parsing.
 
 **How it works:**
 
@@ -123,9 +132,11 @@ Context menu commands live in `src/commands/context-menus.ts`. Each command has 
 | Command | Type | Description |
 |---|---|---|
 | Create Event | Message | Right-click a message → Apps → Create Event. Parses the message and opens the ephemeral event preview directly. |
-| Delete Event | Message | Right-click a tracked event message → Apps → Delete Event. Deletes the message, thread, and scheduled event, then removes the DB row. Requires ManageEvents permission. |
+| Delete Event | Message | Right-click a tracked event message → Apps → Delete Event. Opens a modal with a "delete thread" checkbox, then deletes the scheduled event + optionally the thread + DB row. Requires ManageEvents permission. |
 
-Context menu events bypass auto-detection entirely — no public detection message, no cleanup timeout, no `pending_detections` DB entry. The `PendingEvent.detectionMessageId` is `undefined` for these, and the confirm/cancel flows skip detection message updates when it's absent.
+**Create Event** context menus bypass auto-detection entirely — no public detection message, no cleanup timeout, no `pending_detections` DB entry. The `PendingEvent.detectionMessageId` is `undefined` for these. Also rejects messages that already have a tracked event in the database.
+
+**Delete Event** context menus use a modal-based flow (see "Delete Flow" below). The handler in `context-menus.ts` stores a `PendingDeletion` via `startDeleteFlow()` and shows the delete modal. The actual deletion logic lives in `events/delete.ts`.
 
 New context menu commands should follow the same pattern: add a builder + handler to `context-menus.ts`, register the builder in `index.ts` `registerCommands()`, and wire the interaction in the `InteractionCreate` handler.
 
@@ -133,50 +144,77 @@ New context menu commands should follow the same pattern: add a builder + handle
 
 Since the trigger is a regular message (not a slash command), the bot can't reply ephemerally. The workaround: post a minimal public message with a button. Clicking that button is a real Discord interaction, which unlocks ephemeral responses for everything after.
 
-### 1. Event Detection (public)
+The flow maps directly to files in `events/`:
+
+### 1. Detection → `events/detect.ts`
 
 When a message in a watched channel mentions the trigger role:
+- Skip if message already has a tracked event in DB
 - Parse the message in background (so results are ready)
 - Extract first image from message (attachment by content type > embed image > embed thumbnail)
-- Reply with: "Event detected!" + [Set Up Event] + [Dismiss] buttons
+- Store pending event in `events/state.ts` `pendingEvents` Map
+- Reply with: "Event detected — @author and mods can set this up" + [Set Up Event] + [Dismiss] buttons (pings the message author)
 - Auto-delete after 24 hours if no button is clicked (setTimeout + DB cleanup on restart)
 - Permission check: only original author + ManageGuild users can click
 
-### 2. Setup Flow (ephemeral)
+### 2. Preview & Edit → `events/preview.ts`
 
-Clicking "Set Up Event" shows an ephemeral preview using Components v2 Sections:
+Clicking "Set Up Event" **deletes the detection message immediately** and shows an ephemeral preview using Components v2 Sections:
 - **Top section:** Title, Date, Time, Timezone (with confidence indicators). Right accessory: image thumbnail or "Add Picture" button
 - **Bottom section:** Location, RSVP emoji. Right accessory: "Change Picture" button when image exists
 - Location type select: Address (text) or Voice Channel (channel select)
 - Buttons: Confirm, Edit Details, Cancel
 
-### 3. Edit Flow
+Edit modal contains: Title, Date (YYYY-MM-DD), Time (HH:mm or HH:mm-HH:mm), Location (address mode only). Timezone uses the select menu, not the modal. Max 5 modal inputs.
 
-Modal with: Title, Date (YYYY-MM-DD), Time (HH:mm or HH:mm-HH:mm), Location (address mode only). Timezone uses the select menu, not the modal. Max 5 modal inputs.
+### 3. Create → `events/create.ts`
 
-### 4. Confirm Flow
+On confirm (execution order: event → thread → rest):
+1. Validate: reject if message already has a tracked event
+2. Create Discord Scheduled Event (name, description with original content + relative timestamp, start/end times in UTC, cover image, voice/external entity type) — **if this fails, the entire flow fails** with error detail shown to user
+3. Create thread on original message, named `🗓️ {title}` (auto-archive: 24h) — **if this fails, the entire flow fails**
+4. Post scheduled event link in thread
+5. React to original message with RSVP emoji (non-critical, failure added to warnings)
+6. Save to DB for reaction tracking
+7. Retroactive RSVP: fetch existing reactions matching the RSVP emoji on the original message and add those users to the thread (non-critical)
+8. Update ephemeral message with thread link (and any warnings)
 
-1. Create thread on original message, named `🗓️ {title}` (auto-archive: 24h)
-2. Create Discord Scheduled Event (name, description with original content + relative timestamp, start/end times in UTC, cover image, voice/external entity type)
-3. Post scheduled event link in thread
-4. React to original message with RSVP emoji
-5. Save to DB for reaction tracking
-6. Update public message to: "Event created: 🗓️ {title}"
-7. Update ephemeral message with thread link
+No public confirmation message — completion is ephemeral only. All errors use the unified error handler (`util/errors.ts`) with actual error detail surfaced to the user.
 
-If scheduled event creation fails, continue with thread only (graceful degradation).
+### 4. RSVP Tracking → `events/rsvp.ts`
 
-### 5. Reaction Tracking
+Two sources of RSVP:
 
-On `messageReactionAdd`: if RSVP emoji on tracked message, auto-add user to thread. Ignore bots.
+- **Emoji reactions** (`messageReactionAdd`): if RSVP emoji on tracked message, auto-add user to thread. Ignore bots.
+- **Scheduled event interest** (`guildScheduledEventUserAdd`): when a user clicks "Interested" on a Discord Scheduled Event linked to a tracked event, auto-add them to the thread. Looks up the tracked event via `scheduled_event_id`.
 
-### 6. Event Lifecycle Cleanup
+### 5. Delete Flow → `events/detect.ts` (detection) + `events/delete.ts` (modal/actions)
 
-Three mechanisms keep the `tracked_events` table clean:
+Detection lives in `detect.ts`; the deletion modal and action handlers live in `delete.ts`. Both share state via `events/state.ts` (`pendingDeletions` Map, `startDeleteFlow()`).
 
-- **Delete Event context menu:** Manual cleanup. Deletes message + thread + scheduled event + DB row.
-- **Orphan cleanup:** Listens for `messageDelete` and `guildScheduledEventDelete`. When one fires, checks if the other resource is also gone. If both are deleted, removes the DB row. If only the scheduled event is deleted, clears `scheduled_event_id` but keeps the row (thread/message still exist).
-- **Periodic pruning:** Runs every 6 hours. Removes `tracked_events` rows where `event_end` is more than 7 days in the past.
+Both manual and auto-detected deletion use a 5-row modal:
+
+1. **Event content** — Label(title) + Description(event content) — display only, no input
+2. **Message link** — Label + Description(URL or "Message was deleted") — display only
+3. **Event link** — Label + Description(URL or "None") — display only
+4. **Thread checkbox** — Label("Also delete the event thread?") + Checkbox (opt-in, default off)
+5. **Confirmation** — Label("⚠️ Confirm Permanent Deletion") + Checkbox (must check to proceed)
+
+Thread deletion is opt-in. On confirm: scheduled event deleted, original message deleted, DB tracking removed. Results shown with actual error detail for any failed steps.
+
+**Context menu (manual):** Right-click → Apps → Delete Event → modal. Event info populated from the message content + thread name. Handled by `handleDeleteEventContextMenu` (`context-menus.ts`) which gathers info, calls `startDeleteFlow()` (`state.ts`) + `buildDeleteModal()` (`delete.ts`), then `handleDeleteModal()` (`delete.ts`) on submit.
+
+**Auto-detection (message deleted):** `handleMessageDelete` in `detect.ts`. When a tracked event message is deleted, checks if the scheduled event still exists. If it does, posts a public cleanup prompt (no user ping — Discord doesn't expose who deleted) and calls `startDeleteFlow()` with event info from the scheduled event. Clicking "Clean Up" **deletes the cleanup prompt immediately**, then opens the delete modal (`delete.ts`). "Dismiss" simply dismisses the prompt — no deletion logic runs. The prompt auto-deletes after 24 hours via `scheduleCleanup()` and is stored in `pending_detections` for restart recovery.
+
+**Orphan shortcut:** If the scheduled event is already gone (`scheduled_event_id` is null or fetch fails) when the message is deleted, there's nothing meaningful to show the user — `detect.ts` silently removes the DB row.
+
+### 6. Orphan Cleanup → `events/delete.ts` + `events/detect.ts` + `util/pruning.ts`
+
+Four mechanisms keep the `tracked_events` table clean:
+
+- **Delete flow** (see above): Manual or auto-detected deletion with user confirmation via modal.
+- **Orphan cleanup:** Message deleted + no scheduled event → silent removal in `detect.ts`. Scheduled event deleted externally → `handleScheduledEventDelete` in `delete.ts` checks if the message still exists; if yes, clears `scheduled_event_id`; if both gone, removes the row. Thread deleted externally → `handleThreadDelete` in `delete.ts` removes the tracked event row entirely.
+- **Periodic pruning** (`util/pruning.ts`): Runs every 6 hours. Removes `tracked_events` rows where `event_end` is more than 7 days in the past.
 
 ## Custom ID Conventions
 
@@ -191,6 +229,9 @@ All custom IDs use the pattern `eve_{action}_{originalMessageId}`:
 - `eve_modal_{msgId}` — edit modal
 - `eve_picture_{msgId}` — picture button
 - `eve_picmodal_{msgId}` — picture upload modal
+- `eve_delmodal_{msgId}` — delete confirmation modal
+- `eve_delcleanup_{msgId}` — public "Clean Up" button (auto-detection)
+- `eve_deldismiss_{msgId}` — public "Dismiss" button (auto-detection)
 
 ## Setup Wizard Custom IDs
 
@@ -203,23 +244,26 @@ Emoji is NOT editable in the setup wizard. It displays the current emoji and dir
 
 ## Key Implementation Details
 
-- **Pending events in memory:** `Map<string, PendingEvent>` keyed by original message ID. Don't survive restarts.
-- **Detection cleanup:** Stored in `pending_detections` table. On startup, delete any older than 24h from Discord + DB. New detections get a setTimeout for 24h.
+- **Unified error handler:** `src/util/errors.ts` — Typed error classes (`AlreadyTrackedError`, `EventCreationError`, `ThreadExistsError`, `ThreadCreationError`, `EventExpiredError`, `DeleteFlowExpiredError`, `CleanupPromptExpiredError`) + `handleInteractionError()` that maps errors to user-facing messages with actual error detail. Also `formatCreateResult()` and `formatDeleteResult()` for success messages with warnings.
+- **Pending events in memory:** `Map<string, PendingEvent>` in `events/state.ts`, keyed by original message ID. Don't survive restarts. Cleared on every terminal path: confirm (success or error), cancel, dismiss.
+- **Pending deletions in memory:** `Map<string, PendingDeletion>` in `events/state.ts`, keyed by tracked event message ID. Don't survive restarts. Cleared on modal submit or dismiss.
+- **Detection message lifecycle:** Detection messages are deleted as soon as the user interacts (clicks "Set Up Event" or "Clean Up"). The ephemeral flow continues independently. No public confirmation message on creation — completion is ephemeral only.
+- **Detection cleanup:** Stored in `pending_detections` table (shared by create and delete flow detection messages). On startup, delete any older than 24h from Discord + DB. New detections get a setTimeout for 24h via shared `scheduleCleanup()` / `cancelCleanup()` in `detect.ts`.
 - **RSVP emoji:** Read-only during event creation. Always uses server default from `/eve emoji set`.
 - **Per-event timezone:** Preview includes timezone select pre-filled with server default. Can override per-event without changing server setting.
 - **Location types:** Address = entity type `External`. Voice = entity type `Voice` linked to channel ID.
 - **Image handling:** Auto-detected from original message. Stored as `imageUrl` on PendingEvent. Fetched as Buffer at creation time for scheduled event `image` option. Fetch failure is non-fatal.
-- **Emoji validation:** `src/utils/emoji.ts` — Unicode always valid; custom `<:name:id>` checked for bot access; non-emoji text rejected; external server emojis warn but allow.
-- **Timezones:** Fixed list of 25 IANA timezones in `src/config/timezones.ts`. Validated with `Intl.DateTimeFormat`. Convert to UTC for Discord API.
+- **Emoji validation:** `src/util/emoji.ts` — Unicode always valid; custom `<:name:id>` checked for bot access; non-emoji text rejected; external server emojis warn but allow.
+- **Timezones:** Fixed list of 25 IANA timezones in `src/util/timezones.ts`. Validated with `Intl.DateTimeFormat`. Convert to UTC for Discord API.
 - **Gateway intents:** Guilds, GuildMessages, MessageContent (privileged), GuildMessageReactions, GuildScheduledEvents. Partials: Message, Channel, Reaction.
 
 ## Migration System
 
-Migrations live in `src/config/migrations/`. Each file exports a `Migration` object with `id`, `name`, `up()`, and `down()`.
+Migrations live in `src/database/migrations/`. Each file exports a `Migration` object with `id`, `name`, `up()`, and `down()`.
 
 **Adding a new migration:**
-1. Create `src/config/migrations/NNN_description.ts` with `up()` and `down()` functions
-2. Import and add it to the `migrations` array in `src/config/migrations/index.ts`
+1. Create `src/database/migrations/NNN_description.ts` with `up()` and `down()` functions
+2. Import and add it to the `migrations` array in `src/database/migrations/index.ts`
 3. The runner applies pending migrations on startup, in order, each wrapped in a transaction
 
 **Rules:**

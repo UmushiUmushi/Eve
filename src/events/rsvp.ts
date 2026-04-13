@@ -1,5 +1,5 @@
-import { MessageReaction, User, PartialMessageReaction, PartialUser } from 'discord.js';
-import { getTrackedEventByMessage } from '../config/database.js';
+import { MessageReaction, User, PartialMessageReaction, PartialUser, GuildScheduledEvent, PartialGuildScheduledEvent } from 'discord.js';
+import { getTrackedEventByMessage, getTrackedEventByScheduledEvent } from '../database/queries.js';
 
 export async function handleReactionAdd(
   reaction: MessageReaction | PartialMessageReaction,
@@ -36,5 +36,25 @@ export async function handleReactionAdd(
     }
   } catch (err) {
     console.error('Failed to add user to thread via reaction:', err);
+  }
+}
+
+export async function handleScheduledEventUserAdd(
+  event: GuildScheduledEvent | PartialGuildScheduledEvent,
+  user: User,
+): Promise<void> {
+  if (user.bot) return;
+
+  const tracked = getTrackedEventByScheduledEvent(event.id);
+  if (!tracked) return;
+
+  try {
+    const guild = event.guild ?? await event.client.guilds.fetch(tracked.guild_id);
+    const thread = await guild.channels.fetch(tracked.thread_id);
+    if (thread?.isThread()) {
+      await thread.members.add(user.id);
+    }
+  } catch (err) {
+    console.error('Failed to add user to thread via scheduled event interest:', err);
   }
 }

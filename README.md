@@ -12,7 +12,8 @@ Eve is a Discord bot for small-to-mid community servers (~20-100 members) that t
 - **Smart event parsing** — Uses [chrono-node](https://github.com/wanasit/chrono) and [compromise](https://github.com/spencermountain/compromise) to extract dates, times, titles, and locations from natural language
 - **Ephemeral setup flow** — Only the event creator and mods see the setup UI; the channel stays clean
 - **Discord Scheduled Events** — Automatically creates a linked scheduled event with countdown
-- **Reaction tracking** — React with the RSVP emoji and get auto-added to the event thread
+- **Reaction tracking** — React with the RSVP emoji and get auto-added to the event thread (works even if you reacted before the event was created)
+- **"Interested" tracking** — Click "Interested" on the Discord Scheduled Event and get auto-added to the thread
 - **Image support** — Auto-detects images from the original message for the scheduled event cover
 - **Voice channel events** — Support for both address-based and voice channel locations
 - **Interactive setup wizard** — Configure channels, role, timezone, and emoji in one screen
@@ -34,24 +35,35 @@ All commands are subcommands under `/eve` and require the `ManageGuild` permissi
 
 ## How It Works
 
-### Auto-Detection
+### Creating Events
+
+#### Auto-Detection
 
 1. **Someone posts** an event message in a watched channel, mentioning the trigger role
-2. **Eve replies** with a minimal public message: "Event detected!" with a setup button
-3. **The poster (or a mod) clicks** the button and sees a private preview with parsed event details
+2. **Eve replies** with a detection message that pings the poster: "@user and mods can set this up"
+3. **The poster (or a mod) clicks** the setup button — the detection message is deleted and a private preview appears with parsed event details
 4. **They can edit** the title, date, time, location, timezone, and image
-5. **On confirm**, Eve creates a thread on the original message, a Discord Scheduled Event, and links them together
-6. **Reactions** with the RSVP emoji auto-add users to the thread
+5. **On confirm**, Eve creates a Discord Scheduled Event, a thread on the original message, and links them together. If event or thread creation fails, the entire flow fails with a clear error message
+6. **Reactions** with the RSVP emoji auto-add users to the thread (including any reactions placed before the event was created)
+7. Users who click **"Interested"** on the Discord Scheduled Event are also auto-added to the thread
 
-### Context Menu Commands
+#### Context Menu
 
-You can also create events manually by right-clicking any message:
+Right-click any message → Apps → **Create Event** to create an event manually. Eve shows the same private preview and setup flow — no public "Event detected" message is posted. Works on any message in the server, regardless of channel or role.
 
-1. **Right-click a message** → Apps → **Create Event**
-2. **Eve shows** a private preview with parsed event details — no public "Event detected" message is posted
-3. The rest of the flow is the same: edit, confirm, and Eve creates the thread and scheduled event
+### Deleting Events
 
-This works on any message in the server, regardless of channel or role — useful for turning any post into an event after the fact.
+#### Auto-Detection
+
+1. **When a tracked event message is deleted** and the scheduled event still exists, Eve posts: "A tracked event message was deleted — Clean up?"
+2. **Click "Clean Up"** — the prompt is deleted and a delete modal opens showing event details, with an optional thread deletion checkbox
+3. **Click "Dismiss"** to remove tracking but keep the thread and scheduled event intact
+4. The cleanup prompt **auto-deletes after 24 hours** if no action is taken
+5. If the scheduled event was already deleted before the message, Eve silently cleans up the database — no prompt needed
+
+#### Context Menu
+
+Right-click a tracked event message → Apps → **Delete Event**. A modal appears showing event details and links as read-only text, a thread deletion checkbox, and a confirmation checkbox. On confirm, Eve deletes the scheduled event, the original message, optionally the thread, and removes tracking from the database. Only the event creator or users with Manage Events permission can use this.
 
 ## Self-Hosting
 

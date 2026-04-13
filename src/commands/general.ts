@@ -13,10 +13,10 @@ import {
   setGuildEmoji,
   setGuildTimezone,
   getGuildConfig,
-} from '../config/database.js';
-import { handleSetupCommand } from '../listeners/setup.js';
-import { TIMEZONES, getTimezoneLabel } from '../config/timezones.js';
-import { validateEmoji } from '../utils/emoji.js';
+} from '../database/queries.js';
+import { handleSetupCommand } from './setup.js';
+import { TIMEZONES, getTimezoneLabel } from '../util/timezones.js';
+import { validateEmoji } from '../util/emoji.js';
 
 export const eveCommand = new SlashCommandBuilder()
   .setName('eve')
