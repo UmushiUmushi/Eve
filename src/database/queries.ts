@@ -1,19 +1,16 @@
 import { getDatabase } from './connection.js';
+import type { GuildConfig } from '../types.js';
 
 // --- Guild Config ---
 
-export function getGuildConfig(guildId: string) {
+export function getGuildConfig(guildId: string): GuildConfig {
   const db = getDatabase();
   let config = db.prepare('SELECT * FROM guild_config WHERE guild_id = ?').get(guildId) as
-    | { guild_id: string; default_emoji: string; timezone: string }
+    | GuildConfig
     | undefined;
   if (!config) {
     db.prepare('INSERT INTO guild_config (guild_id) VALUES (?)').run(guildId);
-    config = db.prepare('SELECT * FROM guild_config WHERE guild_id = ?').get(guildId) as {
-      guild_id: string;
-      default_emoji: string;
-      timezone: string;
-    };
+    config = db.prepare('SELECT * FROM guild_config WHERE guild_id = ?').get(guildId) as GuildConfig;
   }
   return config!;
 }

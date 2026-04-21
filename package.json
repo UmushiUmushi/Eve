@@ -22,8 +22,6 @@
   },
   "dependencies": {
     "better-sqlite3": "^12.8.0",
-    "chrono-node": "^2.9.0",
-    "compromise": "^14.15.0",
     "discord.js": "^14.26.2",
     "dotenv": "^17.4.1"
   },

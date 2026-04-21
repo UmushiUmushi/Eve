@@ -74,7 +74,7 @@ export async function handleMessage(message: Message): Promise<void> {
   if (getTrackedEventByMessage(message.id)) return;
 
   const config = getGuildConfig(guildId);
-  const parsed = parseEventMessage(message.content, config.timezone, message.member?.displayName);
+  const parsed = await parseEventMessage(message.content, config.timezone, message.member?.displayName);
 
   const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()

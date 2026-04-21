@@ -4,10 +4,26 @@ services:
     image: ghcr.io/umushiumushi/eve:latest
     restart: unless-stopped
     env_file: .env
+    environment:
+      - NLP_SERVICE_URL=http://eve-nlp:24000
     volumes:
       - eve-data:/app/data
+    depends_on:
+      eve-nlp:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "node", "-e", "process.exit(0)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  eve-nlp:
+    build: ./nlp-service
+    restart: unless-stopped
+    environment:
+      - PORT=24000
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:24000/health"]
       interval: 30s
       timeout: 5s
       retries: 3

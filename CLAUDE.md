@@ -18,7 +18,9 @@ src/
 │   └── migrations/
 │       ├── index.ts      # Migration registry (imports + exports all migrations)
 │       ├── 001_initial_schema.ts
-│       └── 002_add_event_end.ts
+│       ├── 002_add_event_end.ts
+│       ├── 003_add_guild_language.ts
+│       └── 004_remove_guild_language.ts
 │
 ├── commands/
 │   ├── general.ts        # /eve slash command definitions + handlers (channel, role, emoji, timezone, status)
@@ -34,7 +36,8 @@ src/
 │   └── delete.ts         # Delete flow: modal builder, modal submit, cleanup/dismiss button handlers, scheduled event + thread orphan cleanup
 │
 ├── parser/
-│   ├── event-parser.ts   # Event parser using chrono-node + compromise
+│   ├── event-parser.ts   # Async event parser — thin wrapper that calls the NLP sidecar service
+│   ├── nlp-client.ts     # Typed fetch wrapper for the Python NLP sidecar (configurable via NLP_SERVICE_URL env var)
 │   └── __tests__/
 │       └── event-parser.test.ts
 │
@@ -43,6 +46,12 @@ src/
     ├── emoji.ts          # Emoji validation (unicode, custom, accessibility checks)
     ├── timezones.ts      # 25 major IANA timezone definitions (UTC-12 to UTC+12)
     └── pruning.ts        # Periodic pruning of expired tracked events (every 6h, 7-day threshold)
+
+nlp-service/              # Python FastAPI sidecar for NLP parsing (spaCy + parsedatetime)
+├── main.py               # FastAPI app: POST /parse, GET /health
+├── requirements.txt      # Python dependencies
+├── Dockerfile            # python:3.12-slim, spaCy model downloaded at build time
+└── test_main.py          # pytest tests for NER, date/time, disambiguation
 ```
 
 ## Database Schema (SQLite)
@@ -100,13 +109,15 @@ Use WAL journal mode. Schema is managed via migrations (`src/database/migrations
 
 ## Event Parser
 
-The parser (`src/parser/event-parser.ts`) uses **chrono-node** for date/time extraction and **compromise** for NLP-based title and location extraction. It does NOT use hand-rolled regex for date/time parsing.
+The parser (`src/parser/event-parser.ts`) is an async wrapper that delegates all NLP work to a Python sidecar service (`nlp-service/`). The sidecar uses **spaCy** for NER and dependency parsing (title/location extraction) and **parsedatetime** for structured date/time resolution.
 
-**How it works:**
+**Architecture:** The Node bot calls `POST /parse` on the sidecar via HTTP (`src/parser/nlp-client.ts`). The sidecar URL is configured via `NLP_SERVICE_URL` env var (default `http://eve-nlp:24000`). The sidecar must be running for event parsing to work.
 
-- **Title:** First line stripped of mentions/URLs, then compromise extracts noun phrases. Candidates are filtered to remove date/time references, pronouns, and location phrases. Longest remaining candidate wins. Falls back to the full first line, then `"Event"`.
-- **Date/Time:** chrono-node parses the message with `forwardDate: true`. Input is pre-cleaned to remove filler words ("like", "maybe", "around") and title-compound "night" (e.g., "game night"). Special handling for "midnight"/"noon". Supports time ranges from either chrono range results or two separate time references.
-- **Location:** Checked in priority order: explicit labels (`location:`, `where:`), `@ place`, possessive patterns (`my place`, `mine and alex's place`), compromise `.places()`, then fallback `at ...` phrase extraction with boundary detection. Possessive pronouns are replaced with the poster's display name.
+**How the sidecar works:**
+
+- **Title:** spaCy dependency parser identifies root/subject noun chunks from the first line. Chunks overlapping location, date, or time entities are excluded. Longest remaining candidate wins. Falls back to the cleaned first line, then `"Event"`.
+- **Location:** Priority order: explicit labels (`location:`, `where:`), `@ place`, spaCy NER entities (`GPE`/`LOC`/`FAC`), dependency parsing (prepositional objects of locative prepositions), possessive patterns. Possessive pronouns are replaced with the poster's display name.
+- **Date/Time:** spaCy NER detects `DATE`/`TIME` entity spans (TIME entities are kept only when structurally positioned as temporal modifiers — digit-bearing, PP-pobj like `"at midnight"`, or `npadvmod` like `"tonight"`). Date and time are resolved jointly by concatenating all DATE+TIME entity text and passing it to `parsedatetime` in one call, so `"tonight at 6pm"` resolves coherently (6pm wins, date = today). Range detection runs off **digit-anchored atoms** in the TIME bucket: two atoms → first..last range, which covers `"7pm-8pm"`, `"7pm to 8pm"`, `"6pm ... until 10pm"`, `"10:00-22:00"` without any connective word list. Handles noon/midnight, relative dates, named days.
 
 **Parser interface:**
 ```typescript
@@ -118,8 +129,8 @@ interface ParsedEventDetails {
   description: string;
   confidence: {
     title: boolean;    // false = fell back to default
-    date: boolean;     // false = defaulted to tomorrow
-    time: boolean;     // false = defaulted to 18:00
+    date: boolean;     // false = no DATE/TIME entity resolved → defaulted to tomorrow
+    time: boolean;     // false = no time atom and no time from joint parse → defaulted to 18:00
     location: boolean; // false = no location found
   };
 }
@@ -255,6 +266,7 @@ Emoji is NOT editable in the setup wizard. It displays the current emoji and dir
 - **Image handling:** Auto-detected from original message. Stored as `imageUrl` on PendingEvent. Fetched as Buffer at creation time for scheduled event `image` option. Fetch failure is non-fatal.
 - **Emoji validation:** `src/util/emoji.ts` — Unicode always valid; custom `<:name:id>` checked for bot access; non-emoji text rejected; external server emojis warn but allow.
 - **Timezones:** Fixed list of 25 IANA timezones in `src/util/timezones.ts`. Validated with `Intl.DateTimeFormat`. Convert to UTC for Discord API.
+- **NLP sidecar:** Python FastAPI service in `nlp-service/`. Runs as a separate Docker container (`eve-nlp`). Required for event parsing. URL configured via `NLP_SERVICE_URL` env var. Port default `24000`.
 - **Gateway intents:** Guilds, GuildMessages, MessageContent (privileged), GuildMessageReactions, GuildScheduledEvents. Partials: Message, Channel, Reaction.
 
 ## Migration System

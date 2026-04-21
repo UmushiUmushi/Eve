@@ -9,7 +9,7 @@ Eve is a Discord bot for small-to-mid community servers (~20-100 members) that t
 ## Features
 
 - **One-click event creation** — Post a message mentioning the trigger role, click the setup button, and Eve handles the rest
-- **Smart event parsing** — Uses [chrono-node](https://github.com/wanasit/chrono) and [compromise](https://github.com/spencermountain/compromise) to extract dates, times, titles, and locations from natural language
+- **Smart event parsing** — Uses [spaCy](https://spacy.io/) NLP (dependency parsing + NER) and [parsedatetime](https://github.com/bear/parsedatetime) to extract dates, times, titles, and locations from natural language
 - **Ephemeral setup flow** — Only the event creator and mods see the setup UI; the channel stays clean
 - **Discord Scheduled Events** — Automatically creates a linked scheduled event with countdown
 - **Reaction tracking** — React with the RSVP emoji and get auto-added to the event thread (works even if you reacted before the event was created)
@@ -70,6 +70,7 @@ Right-click a tracked event message → Apps → **Delete Event**. A modal appea
 ### Prerequisites
 
 - Node.js 20+
+- Python 3.12+ (for the NLP service)
 - A Discord bot token with the **Message Content** privileged intent enabled
 
 ### Discord Setup
@@ -103,7 +104,16 @@ docker compose up -d
 git clone https://github.com/UmushiUmushi/eve.git
 cd eve
 cp .env.example .env
-# Edit .env with your DISCORD_TOKEN and DISCORD_CLIENT_ID
+# Edit .env with your DISCORD_TOKEN, DISCORD_CLIENT_ID, and NLP_SERVICE_URL
+
+# Start the NLP service (in a separate terminal)
+cd nlp-service
+pip install -r requirements.txt
+python -m spacy download en_core_web_sm
+uvicorn main:app --port 24000
+
+# Start the bot
+cd ..
 npm install
 npm run build
 npm start
@@ -115,6 +125,7 @@ npm start
 |---|---|---|
 | `DISCORD_TOKEN` | Yes | Bot token from Discord developer portal |
 | `DISCORD_CLIENT_ID` | Yes | Application ID for command registration |
+| `NLP_SERVICE_URL` | No | URL of the NLP sidecar service (default: `http://eve-nlp:24000`) |
 
 Slash commands are registered automatically on bot startup.
 
@@ -131,19 +142,22 @@ npm run lint      # Lint
 
 - **TypeScript** with discord.js v14
 - **SQLite** via better-sqlite3 (no external database needed)
-- **chrono-node** for natural language date/time parsing
-- **compromise** for NLP-based title and location extraction
+- **Python** FastAPI sidecar for NLP processing
+- **spaCy** for NER and dependency parsing (title/location extraction)
+- **parsedatetime** for structured date/time resolution
 - **Docker** multi-stage builds for production
 
 ## Future Ideas (not in v1)
 
 - Pluggable LLM-based event parser (local Ollama, OpenAI, Anthropic)
-- RSVP count display / attendee list command
 - Recurring events
 - Event reminders
 - Web dashboard
 - Multi-role support
 - Event templates
+- Multi-day events
+- Edit event flow
+- 'Remove from thread' handlers
 
 [version-shield]: https://img.shields.io/github/v/release/UmushiUmushi/Eve?style=for-the-badge&label=latest
 [version-url]: https://github.com/UmushiUmushi/Eve/releases

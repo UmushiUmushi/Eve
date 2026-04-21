@@ -134,7 +134,7 @@ export async function handleCreateEventContextMenu(
 
   const guildId = interaction.guild.id;
   const config = getGuildConfig(guildId);
-  const parsed = parseEventMessage(message.content, config.timezone, message.member?.displayName);
+  const parsed = await parseEventMessage(message.content, config.timezone, message.member?.displayName);
 
   // Extract first image from attachments or embeds
   const imageUrl =
