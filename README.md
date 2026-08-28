@@ -167,7 +167,7 @@ npm start
 | `DISCORD_CLIENT_ID` | Yes | — | Application ID, used for command registration |
 | `NLP_SERVICE_URL` | No | `http://eve-nlp:24000` | URL of the NLP sidecar |
 | `DISCORD_DEV_GUILD_ID` | No | — | Register commands to one guild for instant updates while developing |
-| `LOG_LEVEL` | No | `info` | `trace`, `debug`, `info`, `warn`, `error`, `fatal` |
+| `LOG_LEVEL` | No | `info` | Minimum level to emit; each includes everything more severe. `trace`, `debug`, `info`, `warn`, `error`, `fatal` — left is more output |
 | `EVE_DB_PATH` | No | `./data/eve.db` | SQLite location. Tests use `:memory:` |
 | `EVE_HEARTBEAT_PATH` | No | `./data/heartbeat.json` | Liveness file read by the health check |
 | `EVE_DEBUG` | No | — | Set on the sidecar to expose its `/debug` parse inspector |
