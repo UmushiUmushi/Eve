@@ -9,7 +9,13 @@
     "dev": "tsx watch --include 'src/**' src/index.ts",
     "test": "vitest run",
     "test:watch": "vitest",
-    "lint": "eslint src/"
+    "test:coverage": "vitest run --coverage",
+    "lint": "eslint src/",
+    "lint:fix": "eslint src/ --fix",
+    "db:status": "tsx src/database/cli.ts status",
+    "db:migrate": "tsx src/database/cli.ts migrate",
+    "db:rollback": "tsx src/database/cli.ts rollback",
+    "check": "npm run lint && npm run build && npm run test:coverage"
   },
   "keywords": [
     "discord",
@@ -18,17 +24,19 @@
   ],
   "license": "MIT",
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.0.0"
   },
   "dependencies": {
     "better-sqlite3": "^12.8.0",
     "discord.js": "^14.26.2",
-    "dotenv": "^17.4.1"
+    "dotenv": "^17.4.1",
+    "pino": "^10.3.1"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^25.5.2",
+    "@vitest/coverage-v8": "^4.1.11",
     "eslint": "^10.2.0",
     "tsx": "^4.21.0",
     "typescript": "^6.0.2",
