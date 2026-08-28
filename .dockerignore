@@ -1,8 +1,14 @@
 node_modules
 dist
+coverage
 .env
 *.db
 *.db-wal
 *.db-shm
 .git
+.github
 .claude
+data
+*.md
+!README.md
+nlp-service

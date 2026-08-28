@@ -1,3 +1,5 @@
+import logging
+import os
 import re
 from datetime import datetime, timedelta
 from typing import Optional
@@ -7,6 +9,16 @@ import parsedatetime
 import spacy
 from fastapi import FastAPI
 from pydantic import BaseModel
+
+logging.basicConfig(
+    level=os.environ.get("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+)
+logger = logging.getLogger("eve-nlp")
+
+# The /debug endpoint dumps a full linguistic analysis of arbitrary text. It is
+# a development tool, so it is only registered when explicitly enabled.
+DEBUG_ENABLED = os.environ.get("EVE_DEBUG", "").lower() in ("1", "true", "yes")
 
 app = FastAPI(title="Eve NLP Service")
 
@@ -679,6 +691,16 @@ async def parse_event(request: ParseRequest) -> ParseResponse:
     )
     loc_str, loc_conf = _resolve_location(doc, final_loc, request.display_name)
 
+    # Deliberately logs only the shape of the result, never the input text.
+    logger.info(
+        "parsed chars=%d title=%s date=%s time=%s location=%s",
+        len(request.text),
+        title_conf,
+        date_conf,
+        time_conf,
+        loc_conf,
+    )
+
     return ParseResponse(
         title=title,
         date=date_str,
@@ -697,7 +719,6 @@ class DebugRequest(BaseModel):
     text: str
 
 
-@app.post("/debug")
 async def debug_parse(request: DebugRequest):
     """Shows how spaCy classifies every token, entity, and noun chunk."""
     doc = _nlp(request.text)
@@ -749,6 +770,11 @@ async def debug_parse(request: DebugRequest):
     }
 
 
+if DEBUG_ENABLED:
+    app.post("/debug")(debug_parse)
+    logger.warning("EVE_DEBUG is set — /debug endpoint is exposed")
+
+
 @app.get("/health")
 async def health():
-    return {"status": "ok"}
+    return {"status": "ok", "model": _nlp.meta["name"], "debug": DEBUG_ENABLED}

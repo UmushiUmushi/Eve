@@ -4,16 +4,135 @@ on:
   pull_request:
     branches: [main]
 
+# Superseded runs are pointless once a newer commit is pushed.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
 jobs:
-  check:
+  node:
+    name: Node — lint, types, tests
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version-file: .nvmrc
           cache: npm
       - run: npm ci
       - run: npm run lint
       - run: npm run build
-      - run: npm test
+      - run: npm run test:coverage
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage
+          path: coverage/
+          retention-days: 7
+
+  python:
+    name: Python — NLP service tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: nlp-service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: nlp-service/requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: python -m spacy download en_core_web_sm
+      - run: python -m pytest -q
+
+  docker:
+    name: Docker — build both images
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build eve
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: false
+          load: true
+          tags: eve:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Build eve-nlp
+        uses: docker/build-push-action@v5
+        with:
+          context: ./nlp-service
+          push: false
+          load: true
+          tags: eve-nlp:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  smoke:
+    name: Compose — stack comes up healthy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      # Compose validates `env_file` for every service at parse time, so the
+      # file has to exist even for the services we don't start.
+      - name: Provide a placeholder env file
+        run: cp .env.example .env
+
+      # The bot needs credentials to reach ClientReady, and CI has none. Start
+      # only the NLP service and assert it becomes healthy — this is the check
+      # that would have caught the missing-curl health check that left `eve`
+      # waiting forever on an unhealthy dependency.
+      - name: Start the NLP service
+        run: docker compose up -d --wait --wait-timeout 300 eve-nlp
+
+      - name: Assert the service answers
+        run: |
+          docker compose exec -T eve-nlp python -c "
+          import json, urllib.request
+          body = json.loads(urllib.request.urlopen('http://localhost:24000/health').read())
+          assert body['status'] == 'ok', body
+          assert body['debug'] is False, 'debug endpoint must be off by default'
+          print('health ok:', body)
+          "
+          docker compose exec -T eve-nlp python -c "
+          import json, urllib.request
+          req = urllib.request.Request(
+              'http://localhost:24000/parse',
+              data=json.dumps({'text': 'Game night at Central Park tomorrow at 7pm'}).encode(),
+              headers={'Content-Type': 'application/json'})
+          body = json.loads(urllib.request.urlopen(req).read())
+          assert body['time'] == '19:00', body
+          assert 'Central Park' in body['location'], body
+          print('parse ok:', body)
+          "
+
+      - name: Assert the bot image starts and its health check fails without a gateway
+        run: |
+          docker compose build eve
+          # No token, so the bot must exit non-zero rather than idle.
+          set +e
+          docker compose run --rm --no-deps -e DISCORD_TOKEN= -e DISCORD_CLIENT_ID= eve node dist/health-check.js
+          code=$?
+          set -e
+          test $code -ne 0 || { echo "health check passed with no bot running — it can never fail"; exit 1; }
+          echo "health check correctly reports unhealthy"
+
+      - name: Dump logs on failure
+        if: failure()
+        run: docker compose logs
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

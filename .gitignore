@@ -1,8 +1,15 @@
 node_modules/
 dist/
+coverage/
 *.db
 *.db-wal
 *.db-shm
+data/heartbeat.json
 .env
 .claude/
 *.log
+.DS_Store
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
