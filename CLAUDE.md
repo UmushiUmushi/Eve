@@ -8,50 +8,58 @@ Organized by feature. The `events/` folder follows the lifecycle top-to-bottom: 
 
 ```
 src/
-├── index.ts              # Bot entry point, client setup, event wiring, startup, shutdown
-├── types.ts              # Shared TypeScript interfaces (PendingEvent, ParsedEventDetails, DeleteFlowInfo, PendingDeletion, etc.)
+├── index.ts              # Bot entry point: env checks, DB init, client setup, event wiring, shutdown
+├── interactions.ts       # Custom-id routing table (exact ids before prefixes) + top-level error handling
+├── health-check.ts       # Container HEALTHCHECK entrypoint — reads the heartbeat, exits 0/1
+├── types.ts              # Shared interfaces (PendingEvent, ParsedEventDetails, TrackedEvent, ...)
 │
 ├── database/
-│   ├── connection.ts     # SQLite connection + WAL setup, closeDatabase()
+│   ├── connection.ts     # SQLite connection, pragmas, EVE_DB_PATH, initDatabase/resetDatabase
 │   ├── queries.ts        # All getters/setters for guild config, channels, events, detections
-│   ├── migrator.ts       # Migration runner (up/down, checksums, transactions)
+│   ├── migrator.ts       # Migration runner — SQL strings, checksums, transactions, rollback, status
+│   ├── cli.ts            # npm run db:status | db:migrate | db:rollback
 │   └── migrations/
-│       ├── index.ts      # Migration registry (imports + exports all migrations)
-│       ├── 001_initial_schema.ts
-│       ├── 002_add_event_end.ts
-│       ├── 003_add_guild_language.ts
-│       └── 004_remove_guild_language.ts
+│       ├── index.ts      # Migration registry
+│       └── 001_initial_schema.ts
 │
 ├── commands/
-│   ├── general.ts        # /eve slash command definitions + handlers (channel, role, emoji, timezone, status)
-│   ├── setup.ts          # /eve setup wizard (state, select/confirm handlers, UI builders)
-│   └── context-menus.ts  # Create Event + Delete Event context menu definitions + handlers
+│   ├── general.ts        # /eve slash command definitions + handlers
+│   ├── setup.ts          # /eve setup wizard
+│   └── context-menus.ts  # Create Event + Delete Event context menus
 │
 ├── events/               # Core event lifecycle, in order
-│   ├── state.ts          # Shared in-memory state: pendingEvents, pendingDeletions, cleanupTimeouts, startDeleteFlow
-│   ├── detect.ts         # All message detection: create (trigger role mention), delete (tracked message deleted), cleanup timeouts
-│   ├── preview.ts        # Ephemeral preview UI + all pre-confirm interaction handlers (setup, edit, confirm, cancel, picture, location type)
-│   ├── create.ts         # Final creation: scheduled event → thread → DB insert + RSVP reaction (fails entirely if event or thread fails)
-│   ├── rsvp.ts           # RSVP tracking: emoji reactions + scheduled event "Interested" → auto-add user to thread
-│   └── delete.ts         # Delete flow: modal builder, modal submit, cleanup/dismiss button handlers, scheduled event + thread orphan cleanup
+│   ├── state.ts          # Shared in-memory state: pendingEvents, pendingDeletions, cleanupTimeouts
+│   ├── detect.ts         # Message detection (create) + tracked-message-deleted detection + cleanup timers
+│   ├── preview-ui.ts     # Preview payload, detection buttons, edit modal, picture modal
+│   ├── preview.ts        # Pre-confirm interaction handlers (setup, edit, confirm, cancel, picture)
+│   ├── validators.ts     # Date/time field validation + future-event check
+│   ├── timing.ts         # Pure time maths: parseTimeRange, toUTC, computeEventWindow
+│   ├── create.ts         # Final creation: event → thread → DB insert → non-critical extras
+│   ├── rsvp.ts           # RSVP tracking: reactions + scheduled event "Interested"
+│   └── delete.ts         # Delete flow: cleanup buttons, modal, handlers, orphan cleanup
 │
 ├── parser/
-│   ├── event-parser.ts   # Async event parser — thin wrapper that calls the NLP sidecar service
-│   ├── nlp-client.ts     # Typed fetch wrapper for the Python NLP sidecar (configurable via NLP_SERVICE_URL env var)
-│   └── __tests__/
-│       └── event-parser.test.ts
+│   ├── event-parser.ts   # Async wrapper over the NLP sidecar
+│   └── nlp-client.ts     # Typed fetch wrapper + checkNlpService() boot preflight
 │
 └── util/
-    ├── errors.ts         # Unified error handler: typed error classes + user-facing error formatting
-    ├── emoji.ts          # Emoji validation (unicode, custom, accessibility checks)
-    ├── timezones.ts      # 25 major IANA timezone definitions (UTC-12 to UTC+12)
-    └── pruning.ts        # Periodic pruning of expired tracked events (every 6h, 7-day threshold)
+    ├── log.ts            # pino logger, contextLogger(), correlationId()
+    ├── health.ts         # Heartbeat file written while the gateway is connected
+    ├── discord.ts        # Shared helpers: EPHEMERAL, resolveDisplayName, extractImageUrl, canManageEvent
+    ├── errors.ts         # Typed error classes + user-facing formatting with correlation ids
+    ├── emoji.ts          # Emoji validation
+    ├── timezones.ts      # 25 IANA timezones + DEFAULT_TIMEZONE
+    └── pruning.ts        # Periodic pruning of expired tracked events
 
-nlp-service/              # Python FastAPI sidecar for NLP parsing (spaCy + parsedatetime)
-├── main.py               # FastAPI app: POST /parse, GET /health
-├── requirements.txt      # Python dependencies
-├── Dockerfile            # python:3.12-slim, spaCy model downloaded at build time
-└── test_main.py          # pytest tests for NER, date/time, disambiguation
+Tests live in `__tests__/` beside the code they cover.
+
+nlp-service/              # Python FastAPI sidecar (spaCy + parsedatetime)
+├── main.py               # POST /parse, GET /health, POST /debug (only when EVE_DEBUG is set)
+├── requirements.txt      # Fully pinned runtime dependencies
+├── requirements-dev.txt  # Test-only extras
+├── pytest.ini
+├── Dockerfile            # python:3.12-slim, non-root, curl-free health check
+└── test_main.py
 ```
 
 ## Database Schema (SQLite)
@@ -67,7 +75,7 @@ CREATE TABLE migrations (
 CREATE TABLE guild_config (
   guild_id TEXT PRIMARY KEY,
   default_emoji TEXT NOT NULL DEFAULT '🎟️',
-  timezone TEXT NOT NULL DEFAULT 'America/Vancouver'
+  timezone TEXT NOT NULL DEFAULT 'America/Los_Angeles'
 );
 
 CREATE TABLE watched_channels (
@@ -86,7 +94,7 @@ CREATE TABLE tracked_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   guild_id TEXT NOT NULL,
   channel_id TEXT NOT NULL,
-  message_id TEXT NOT NULL,
+  message_id TEXT NOT NULL UNIQUE,   -- the code assumes one event per message
   thread_id TEXT NOT NULL,
   scheduled_event_id TEXT,
   rsvp_emoji TEXT NOT NULL,
@@ -94,6 +102,11 @@ CREATE TABLE tracked_events (
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   event_end TEXT
 );
+
+CREATE INDEX idx_tracked_thread    ON tracked_events(thread_id);
+CREATE INDEX idx_tracked_scheduled ON tracked_events(scheduled_event_id);
+CREATE INDEX idx_tracked_guild     ON tracked_events(guild_id);
+CREATE INDEX idx_pending_created   ON pending_detections(created_at);
 
 CREATE TABLE pending_detections (
   guild_id TEXT NOT NULL,
@@ -105,7 +118,15 @@ CREATE TABLE pending_detections (
 );
 ```
 
-Use WAL journal mode. Schema is managed via migrations (`src/database/migrations/`), run automatically on startup. Never edit an already-applied migration — add a new one instead.
+Pragmas: WAL journal mode, `foreign_keys = ON`, `busy_timeout = 5000`.
+
+The schema default timezone must always be a value present in `TIMEZONES`
+(`src/util/timezones.ts`) — otherwise `/eve status` renders a raw IANA string and
+the timezone select opens with nothing pre-selected. A test enforces this.
+
+Schema is managed via migrations (`src/database/migrations/`), applied by
+`initDatabase()` in `index.ts` **before** `client.login()`. Never edit an
+already-applied migration — add a new one instead.
 
 ## Event Parser
 
@@ -180,15 +201,24 @@ Edit modal contains: Title, Date (YYYY-MM-DD), Time (HH:mm or HH:mm-HH:mm), Loca
 
 ### 3. Create → `events/create.ts`
 
-On confirm (execution order: event → thread → rest):
+Before creating anything, `handleConfirm` runs `validateEventTiming` so an event
+in the past is rejected with a readable sentence rather than a raw Discord 400.
+
+On confirm (execution order — the DB insert is deliberately early):
 1. Validate: reject if message already has a tracked event
-2. Create Discord Scheduled Event (name, description with original content + relative timestamp, start/end times in UTC, cover image, voice/external entity type) — **if this fails, the entire flow fails** with error detail shown to user
-3. Create thread on original message, named `🗓️ {title}` (auto-archive: 24h) — **if this fails, the entire flow fails**
-4. Post scheduled event link in thread
-5. React to original message with RSVP emoji (non-critical, failure added to warnings)
-6. Save to DB for reaction tracking
-7. Retroactive RSVP: fetch existing reactions matching the RSVP emoji on the original message and add those users to the thread (non-critical)
-8. Update ephemeral message with thread link (and any warnings)
+2. Compute start/end via `computeEventWindow` (handles overnight ranges and the +2h default)
+3. Fetch the cover image (non-critical)
+4. Create Discord Scheduled Event — **if this fails, the entire flow fails**
+5. Create thread on original message, named `🗓️ {title}` (auto-archive: 24h) — **if this fails, the entire flow fails**
+6. **Save to DB.** This runs as soon as both durable Discord objects exist. It
+   used to run at step 7 of 8; every cleanup path keys off this row, so a crash
+   between thread creation and the insert left a live scheduled event and thread
+   that nothing could reconcile.
+7. Update the scheduled event description with the thread link (non-critical)
+8. Post scheduled event link in thread (non-critical)
+9. React to original message with RSVP emoji (non-critical)
+10. Retroactive RSVP: add users who already reacted (non-critical)
+11. Update ephemeral message with thread link (and any warnings)
 
 No public confirmation message — completion is ephemeral only. All errors use the unified error handler (`util/errors.ts`) with actual error detail surfaced to the user.
 
@@ -255,7 +285,10 @@ Emoji is NOT editable in the setup wizard. It displays the current emoji and dir
 
 ## Key Implementation Details
 
-- **Unified error handler:** `src/util/errors.ts` — Typed error classes (`AlreadyTrackedError`, `EventCreationError`, `ThreadExistsError`, `ThreadCreationError`, `EventExpiredError`, `DeleteFlowExpiredError`, `CleanupPromptExpiredError`) + `handleInteractionError()` that maps errors to user-facing messages with actual error detail. Also `formatCreateResult()` and `formatDeleteResult()` for success messages with warnings.
+- **Unified error handler:** `src/util/errors.ts` — Typed error classes (`AlreadyTrackedError`, `EventCreationError`, `ThreadExistsError`, `ThreadCreationError`, `EventExpiredError`, `DeleteFlowExpiredError`, `CleanupPromptExpiredError`) + `handleInteractionError()`. Typed `EveError` text is shown to users verbatim; anything else is logged against a `correlationId()` and the user sees only that reference. Also `formatCreateResult()` and `formatDeleteResult()`.
+- **Ephemeral replies:** use `EPHEMERAL` from `util/discord.ts` (`{ flags: MessageFlags.Ephemeral }`). The `ephemeral: true` boolean is deprecated in this discord.js version.
+- **Shared helpers:** `util/discord.ts` holds `resolveDisplayName`, `extractImageUrl` and `canManageEvent`, each of which was previously duplicated across two or three call sites.
+- **Interaction routing:** one ordered table in `src/interactions.ts`. Exact ids are matched before prefixes — `eve_setup_confirm` is a wizard button and must not fall through to the `eve_setup_` detection handler. There is a regression test for this.
 - **Pending events in memory:** `Map<string, PendingEvent>` in `events/state.ts`, keyed by original message ID. Don't survive restarts. Cleared on every terminal path: confirm (success or error), cancel, dismiss.
 - **Pending deletions in memory:** `Map<string, PendingDeletion>` in `events/state.ts`, keyed by tracked event message ID. Don't survive restarts. Cleared on modal submit or dismiss.
 - **Detection message lifecycle:** Detection messages are deleted as soon as the user interacts (clicks "Set Up Event" or "Clean Up"). The ephemeral flow continues independently. No public confirmation message on creation — completion is ephemeral only.
@@ -265,20 +298,91 @@ Emoji is NOT editable in the setup wizard. It displays the current emoji and dir
 - **Location types:** Address = entity type `External`. Voice = entity type `Voice` linked to channel ID.
 - **Image handling:** Auto-detected from original message. Stored as `imageUrl` on PendingEvent. Fetched as Buffer at creation time for scheduled event `image` option. Fetch failure is non-fatal.
 - **Emoji validation:** `src/util/emoji.ts` — Unicode always valid; custom `<:name:id>` checked for bot access; non-emoji text rejected; external server emojis warn but allow.
-- **Timezones:** Fixed list of 25 IANA timezones in `src/util/timezones.ts`. Validated with `Intl.DateTimeFormat`. Convert to UTC for Discord API.
-- **NLP sidecar:** Python FastAPI service in `nlp-service/`. Runs as a separate Docker container (`eve-nlp`). Required for event parsing. URL configured via `NLP_SERVICE_URL` env var. Port default `24000`.
+- **Timezones:** Fixed list of 25 IANA timezones in `src/util/timezones.ts`, plus `DEFAULT_TIMEZONE`, which must be one of them. Conversion to UTC lives in `events/timing.ts` (`toUTC`), which corrects for the zone offset in two passes so DST boundaries resolve correctly.
+- **NLP sidecar:** Python FastAPI service in `nlp-service/`. Runs as a separate Docker container (`eve-nlp`). Required for event parsing. URL configured via `NLP_SERVICE_URL` env var (read per call, not at import). Port default `24000`. `checkNlpService()` runs a reachability preflight at boot and logs loudly if it fails, because the 2s request timeout otherwise makes a misconfiguration look like detection silently doing nothing.
 - **Gateway intents:** Guilds, GuildMessages, MessageContent (privileged), GuildMessageReactions, GuildScheduledEvents. Partials: Message, Channel, Reaction.
 
 ## Migration System
 
-Migrations live in `src/database/migrations/`. Each file exports a `Migration` object with `id`, `name`, `up()`, and `down()`.
+Migrations live in `src/database/migrations/`. Each exports a `Migration` with
+`id`, `name`, and `up` / `down` as **plain SQL strings**.
 
-**Adding a new migration:**
-1. Create `src/database/migrations/NNN_description.ts` with `up()` and `down()` functions
-2. Import and add it to the `migrations` array in `src/database/migrations/index.ts`
-3. The runner applies pending migrations on startup, in order, each wrapped in a transaction
+```ts
+const migration: Migration = {
+  id: 2,
+  name: 'add_something',
+  up: `ALTER TABLE tracked_events ADD COLUMN something TEXT;`,
+  down: `ALTER TABLE tracked_events DROP COLUMN something;`,
+};
+```
+
+**Why SQL strings and not functions:** checksums are derived from the `up`
+string. An earlier version hashed `fn.toString()`, which differs between `tsx`
+(TypeScript source) and `node dist/` (tsc output — re-indented, type-stripped).
+A database migrated in development then refused to start in the container, and
+because the connection opened lazily inside `ClientReady`, the failure appeared
+as an unhandled rejection on an already-online bot. SQL strings hash identically
+in both runtimes and survive reformatting.
+
+**Adding a migration:**
+1. Create `src/database/migrations/NNN_description.ts`
+2. Add it to the `migrations` array in `migrations/index.ts`
+3. Verify with `npm run db:status`
 
 **Rules:**
-- Never edit an already-applied migration — the checksum check will throw on startup
-- Never delete a migration — the runner checks that all previously-applied migrations still exist in code
-- `down()` must be the exact inverse of `up()` — it's used for rollback via `rollbackMigration()`
+- Never edit an applied migration — the checksum check throws on startup
+- Never delete a migration — the runner verifies every applied migration still exists
+- `down` must be the exact inverse of `up`
+
+**Commands:** `npm run db:status`, `db:migrate`, `db:rollback`.
+
+## Logging
+
+`src/util/log.ts` wraps pino. JSON to stdout, `LOG_LEVEL` configurable, silent
+under test, bot token redacted.
+
+Handlers derive a child logger carrying Discord context:
+
+```ts
+const log = contextLogger({ guildId, channelId, userId, messageId });
+log.warn({ err }, 'Failed to add user to thread');
+```
+
+Rules of thumb:
+- Never swallow an error silently. If the control flow genuinely should continue,
+  keep it but log at `debug` (expected — "message already deleted") or `warn`
+  (unexpected but non-fatal).
+- Never put a raw internal error message in a Discord reply. `handleInteractionError`
+  shows typed `EveError` text verbatim, and for anything else logs the detail
+  against a `correlationId()` and shows the user only that reference.
+- Never log message content. Guild/channel/user/message IDs only.
+
+## Health Checks
+
+`src/util/health.ts` writes `data/heartbeat.json` every 15s while the gateway is
+connected. `src/health-check.ts` is the container `HEALTHCHECK` entrypoint: it
+exits non-zero unless the heartbeat is under 45s old **and** reports `ready`.
+
+This replaced `node -e "process.exit(0)"`, which could never fail — meaning a
+container that never reached Discord reported healthy and could displace a
+working one during a rolling restart.
+
+## Testing
+
+- `npm test` — Vitest. `npm run test:coverage` enforces thresholds.
+- `cd nlp-service && python -m pytest` — sidecar tests.
+- Point the database at memory with `EVE_DB_PATH=':memory:'`, then
+  `resetDatabase()` between tests for a clean, migrated schema.
+- Coverage thresholds in `vitest.config.ts` are a ratchet set just below current
+  coverage. Raise them as coverage grows; never lower them to go green.
+- Known gap: Discord interaction handlers are largely uncovered — they need an
+  interaction mocking harness. Pure logic and the database layer are well covered.
+
+## CI
+
+- `ci.yml` (PRs): node lint/build/coverage, python pytest, docker build of both
+  images, and a compose smoke test that asserts the stack becomes healthy and
+  that the bot health check correctly reports unhealthy when no bot is running.
+- `deploy.yml` (main/tags): the same gates, then publishes **both** `eve` and
+  `eve-nlp` to ghcr.io via a build matrix.
+- `audit.yml` (weekly): `npm audit` and `pip-audit`.

@@ -69,8 +69,7 @@ Right-click a tracked event message → Apps → **Delete Event**. A modal appea
 
 ### Prerequisites
 
-- Node.js 20+
-- Python 3.12+ (for the NLP service)
+- Docker and Docker Compose (recommended), or Node.js 22+ and Python 3.12+
 - A Discord bot token with the **Message Content** privileged intent enabled
 
 ### Discord Setup
@@ -86,66 +85,147 @@ Right-click a tracked event message → Apps → **Delete Event**. A modal appea
    - Manage Events
    - Use External Emojis
 
-### Running with Docker (recommended)
+### Running with Docker Compose (recommended)
+
+Eve is two containers: the bot, and an NLP sidecar that parses event details out
+of message text. The bot will not start until the sidecar reports healthy.
 
 ```bash
-docker run -d --env-file .env --name eve ghcr.io/UmushiUmushi/eve:latest
+git clone https://github.com/UmushiUmushi/eve.git
+cd eve
+cp .env.example .env        # fill in DISCORD_TOKEN and DISCORD_CLIENT_ID
+docker compose up -d --wait
 ```
 
-Or with Docker Compose:
+`--wait` blocks until both containers pass their health checks, so the command
+fails loudly rather than leaving you to discover a broken stack later. First
+build takes a few minutes — the sidecar downloads a spaCy language model.
+
+### Running on a server from published images
+
+`docker-compose.prod.yml` pulls `eve` and `eve-nlp` from GitHub Container
+Registry, so the server never needs a source checkout. It also runs
+[Watchtower](https://containrrr.dev/watchtower/), which polls for new images and
+recreates containers automatically — waiting for the replacement to pass its
+health check before retiring the old one.
 
 ```bash
-docker compose up -d
+# On the server: only these two files plus .env are needed
+curl -O https://raw.githubusercontent.com/UmushiUmushi/eve/main/docker-compose.prod.yml
+cp .env.example .env        # fill in your token
+docker compose -f docker-compose.prod.yml up -d --wait
 ```
 
-### Running from Source
+### Verifying it works
+
+```bash
+docker compose ps                        # both services should read (healthy)
+docker compose logs -f eve               # structured JSON logs
+docker compose exec eve node dist/health-check.js
+```
+
+Then, in Discord:
+
+1. Run `/eve setup` and pick a watched channel, a trigger role and a timezone
+2. Post a message in that channel mentioning the trigger role, e.g.
+   `Game night tomorrow at 7pm at Central Park @Events`
+3. Eve should reply with a detection prompt within a second or two
+
+If nothing happens, check the logs — Eve reports at startup whether the NLP
+service is reachable, and logs every parse failure with the guild and message ID.
+
+### Running from source
 
 ```bash
 git clone https://github.com/UmushiUmushi/eve.git
 cd eve
 cp .env.example .env
-# Edit .env with your DISCORD_TOKEN, DISCORD_CLIENT_ID, and NLP_SERVICE_URL
+# Set NLP_SERVICE_URL=http://localhost:24000 for a locally-run sidecar
 
-# Start the NLP service (in a separate terminal)
+# Terminal 1 — the NLP service
 cd nlp-service
+python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 python -m spacy download en_core_web_sm
 uvicorn main:app --port 24000
 
-# Start the bot
-cd ..
+# Terminal 2 — the bot
 npm install
 npm run build
 npm start
 ```
 
+> `better-sqlite3` is a native module compiled against a specific Node ABI. If
+> you see `NODE_MODULE_VERSION` errors, run `npm rebuild better-sqlite3`. The
+> repo pins a Node version in `.nvmrc`; `nvm use` avoids the problem.
+
 ### Environment Variables
 
-| Variable | Required | Description |
-|---|---|---|
-| `DISCORD_TOKEN` | Yes | Bot token from Discord developer portal |
-| `DISCORD_CLIENT_ID` | Yes | Application ID for command registration |
-| `NLP_SERVICE_URL` | No | URL of the NLP sidecar service (default: `http://eve-nlp:24000`) |
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `DISCORD_TOKEN` | Yes | — | Bot token from the Discord developer portal |
+| `DISCORD_CLIENT_ID` | Yes | — | Application ID, used for command registration |
+| `NLP_SERVICE_URL` | No | `http://eve-nlp:24000` | URL of the NLP sidecar |
+| `DISCORD_DEV_GUILD_ID` | No | — | Register commands to one guild for instant updates while developing |
+| `LOG_LEVEL` | No | `info` | `trace`, `debug`, `info`, `warn`, `error`, `fatal` |
+| `EVE_DB_PATH` | No | `./data/eve.db` | SQLite location. Tests use `:memory:` |
+| `EVE_HEARTBEAT_PATH` | No | `./data/heartbeat.json` | Liveness file read by the health check |
+| `EVE_DEBUG` | No | — | Set on the sidecar to expose its `/debug` parse inspector |
 
 Slash commands are registered automatically on bot startup.
+
+### Backups
+
+The database is a single SQLite file in the `eve-data` volume. It runs in WAL
+mode, so copying the `.db` file alone can capture a torn state — use SQLite's
+backup command:
+
+```bash
+docker compose exec eve node -e "
+  const db = require('better-sqlite3')('/app/data/eve.db');
+  db.backup('/app/data/backup.db').then(() => console.log('done'));
+"
+docker compose cp eve:/app/data/backup.db ./eve-backup.db
+```
 
 ## Development
 
 ```bash
-npm run dev       # Hot-reload development server
-npm run build     # Type-check and compile
-npm test          # Run tests
-npm run lint      # Lint
+npm run dev            # hot-reload development server
+npm run build          # type-check and compile
+npm test               # unit tests
+npm run test:coverage  # unit tests with coverage thresholds
+npm run lint           # lint
+npm run check          # lint + build + coverage, the same gates CI runs
+
+cd nlp-service && python -m pytest    # NLP service tests
 ```
+
+### Database migrations
+
+Schema lives in `src/database/migrations/` as plain SQL, applied automatically
+at startup before the bot connects to Discord.
+
+```bash
+npm run db:status      # what's applied and what's pending
+npm run db:migrate     # apply pending migrations
+npm run db:rollback    # reverse the most recent migration
+```
+
+Migrations are checksummed by their SQL. Never edit one that has been applied —
+add a new one. Never delete one; the runner refuses to start if a recorded
+migration has vanished from the code.
 
 ## Tech Stack
 
 - **TypeScript** with discord.js v14
-- **SQLite** via better-sqlite3 (no external database needed)
+- **SQLite** via better-sqlite3 (no external database needed), with SQL migrations
+- **pino** for structured JSON logging
 - **Python** FastAPI sidecar for NLP processing
 - **spaCy** for NER and dependency parsing (title/location extraction)
 - **parsedatetime** for structured date/time resolution
-- **Docker** multi-stage builds for production
+- **Vitest** and **pytest**, with coverage thresholds enforced in CI
+- **Docker** multi-stage builds, health checks on both services
 
 ## Future Ideas (not in v1)
 
