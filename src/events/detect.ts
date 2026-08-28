@@ -1,10 +1,4 @@
-import {
-  Message,
-  PartialMessage,
-  ActionRowBuilder,
-  ButtonBuilder,
-  ButtonStyle,
-} from 'discord.js';
+import { Message, PartialMessage } from 'discord.js';
 import {
   isWatchedChannel,
   getTriggerRole,
@@ -16,6 +10,10 @@ import {
 } from '../database/queries.js';
 import { parseEventMessage } from '../parser/event-parser.js';
 import { pendingEvents, pendingDeletions, cleanupTimeouts, startDeleteFlow } from './state.js';
+import { buildDetectionButtons } from './preview-ui.js';
+import { buildCleanupButtons } from './delete.js';
+import { extractImageUrl, resolveDisplayName } from '../util/discord.js';
+import { contextLogger } from '../util/log.js';
 
 const CLEANUP_DELAY_MS = 24 * 60 * 60 * 1000; // 24 hours
 
@@ -31,8 +29,8 @@ export function scheduleCleanup(key: string, detectionMessage: Message, onExpire
   const timeout = setTimeout(async () => {
     try {
       await detectionMessage.delete();
-    } catch {
-      // Message may already be deleted
+    } catch (err) {
+      contextLogger({ messageId: key }).debug({ err }, 'Detection message already gone at expiry');
     }
     onExpire();
     cleanupTimeouts.delete(key);
@@ -73,31 +71,24 @@ export async function handleMessage(message: Message): Promise<void> {
   // Skip if this message already has a tracked event
   if (getTrackedEventByMessage(message.id)) return;
 
+  const log = contextLogger({ guildId, channelId, messageId: message.id, userId: message.author.id });
   const config = getGuildConfig(guildId);
-  const parsed = await parseEventMessage(message.content, config.timezone, message.member?.displayName);
 
-  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-    new ButtonBuilder()
-      .setCustomId(`eve_setup_${message.id}`)
-      .setLabel('Set Up Event')
-      .setEmoji('📌')
-      .setStyle(ButtonStyle.Primary),
-    new ButtonBuilder()
-      .setCustomId(`eve_dismiss_${message.id}`)
-      .setLabel('Dismiss')
-      .setEmoji('❌')
-      .setStyle(ButtonStyle.Secondary),
-  );
+  let parsed;
+  try {
+    parsed = await parseEventMessage(message.content, config.timezone, message.member?.displayName);
+  } catch (err) {
+    // The NLP sidecar is down or slow. Staying silent is correct — this is an
+    // ordinary channel message, and an error reply would be noise — but it must
+    // be visible to the operator, since every detection is failing.
+    log.error({ err }, 'Event parsing failed; skipping detection');
+    return;
+  }
 
   const detectionMessage = await message.reply({
     content: `-# 🌙 Event detected — <@${message.author.id}> and mods can set this up.`,
-    components: [row],
+    components: [buildDetectionButtons(message.id)],
   });
-
-  const imageUrl =
-    message.attachments.find((a) => a.contentType?.startsWith('image/'))?.url ??
-    message.embeds.find((e) => e.image)?.image?.url ??
-    message.embeds.find((e) => e.thumbnail)?.thumbnail?.url;
 
   pendingEvents.set(message.id, {
     parsedDetails: parsed,
@@ -108,14 +99,17 @@ export async function handleMessage(message: Message): Promise<void> {
     channelId,
     originalMessage: message,
     detectionMessageId: detectionMessage.id,
-    imageUrl,
+    imageUrl: extractImageUrl(message),
   });
 
   addPendingDetection(guildId, channelId, detectionMessage.id, message.id);
 
   scheduleCleanup(message.id, detectionMessage, () => {
     pendingEvents.delete(message.id);
+    removePendingDetection(detectionMessage.id);
   });
+
+  log.info({ title: parsed.title, confidence: parsed.confidence }, 'Event detected');
 }
 
 // ==============================
@@ -131,9 +125,16 @@ export async function handleMessageDelete(message: Message | PartialMessage): Pr
   const tracked = getTrackedEventByMessage(message.id);
   if (!tracked) return;
 
+  const log = contextLogger({
+    guildId: tracked.guild_id,
+    channelId: tracked.channel_id,
+    messageId: tracked.message_id,
+  });
+
   // If scheduled event was already cleared, nothing meaningful to clean up — orphan flow
   if (!tracked.scheduled_event_id) {
     removeTrackedEvent(tracked.message_id);
+    log.info('Tracked message deleted with no scheduled event; removed tracking');
     return;
   }
 
@@ -141,6 +142,7 @@ export async function handleMessageDelete(message: Message | PartialMessage): Pr
     const guild = message.guild ?? message.client.guilds.cache.get(tracked.guild_id);
     if (!guild) {
       removeTrackedEvent(tracked.message_id);
+      log.warn('Guild unavailable while handling message delete; removed tracking');
       return;
     }
 
@@ -152,56 +154,30 @@ export async function handleMessageDelete(message: Message | PartialMessage): Pr
       const scheduledEvent = await guild.scheduledEvents.fetch(tracked.scheduled_event_id);
       eventName = scheduledEvent.name;
       eventDescription = scheduledEvent.description ?? 'No description available';
-    } catch {
+    } catch (err) {
       // Scheduled event is also gone — orphan cleanup
       removeTrackedEvent(tracked.message_id);
+      log.info({ err }, 'Scheduled event also gone; removed tracking');
       return;
     }
 
     const channel = await guild.channels.fetch(tracked.channel_id);
     if (!channel?.isTextBased() || !('send' in channel)) {
       removeTrackedEvent(tracked.message_id);
+      log.warn('Channel not postable; removed tracking without prompting');
       return;
     }
 
-    // Post public cleanup prompt
-    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-      new ButtonBuilder()
-        .setCustomId(`eve_delcleanup_${tracked.message_id}`)
-        .setLabel('Clean Up')
-        .setEmoji('🧹')
-        .setStyle(ButtonStyle.Primary),
-      new ButtonBuilder()
-        .setCustomId(`eve_deldismiss_${tracked.message_id}`)
-        .setLabel('Dismiss')
-        .setEmoji('❌')
-        .setStyle(ButtonStyle.Secondary),
-    );
-
     const detectionMsg = await channel.send({
       content: '-# 🗑️ A tracked event message was deleted — Clean up the associated thread and scheduled event?',
-      components: [row],
+      components: [buildCleanupButtons(tracked.message_id)],
       allowedMentions: { users: [] },
     });
-
-    // Get author display name
-    let authorDisplay = 'Unknown user';
-    try {
-      const member = await guild.members.fetch(tracked.created_by);
-      authorDisplay = member.displayName;
-    } catch {
-      try {
-        const user = await guild.client.users.fetch(tracked.created_by);
-        authorDisplay = user.displayName;
-      } catch {
-        // Fall back to "Unknown user"
-      }
-    }
 
     startDeleteFlow(tracked, {
       eventTitle: eventName,
       eventContent: eventDescription,
-      authorDisplay,
+      authorDisplay: await resolveDisplayName(guild, tracked.created_by),
       messageUrl: null,
       eventUrl: `https://discord.com/events/${tracked.guild_id}/${tracked.scheduled_event_id}`,
     }, detectionMsg.id);
@@ -212,9 +188,11 @@ export async function handleMessageDelete(message: Message | PartialMessage): Pr
       pendingDeletions.delete(tracked.message_id);
       removePendingDetection(detectionMsg.id);
     });
-  } catch {
+
+    log.info('Posted cleanup prompt for deleted event message');
+  } catch (err) {
     // If we can't post the prompt, fall back to silent cleanup
+    log.error({ err }, 'Failed to post cleanup prompt; removed tracking');
     removeTrackedEvent(tracked.message_id);
   }
 }
-

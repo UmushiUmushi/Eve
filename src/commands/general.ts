@@ -3,6 +3,7 @@ import {
   ChatInputCommandInteraction,
   PermissionFlagsBits,
   ChannelType,
+  MessageFlags,
 } from 'discord.js';
 import {
   addWatchedChannel,
@@ -129,26 +130,26 @@ async function handleChannelCommands(
     case 'add': {
       const channel = interaction.options.getChannel('channel', true);
       addWatchedChannel(guildId, channel.id);
-      await interaction.reply({ content: `-# ✅ Now watching <#${channel.id}> for events`, ephemeral: true });
+      await interaction.reply({ content: `-# ✅ Now watching <#${channel.id}> for events`, flags: MessageFlags.Ephemeral });
       break;
     }
     case 'remove': {
       const channel = interaction.options.getChannel('channel', true);
       const removed = removeWatchedChannel(guildId, channel.id);
       if (removed) {
-        await interaction.reply({ content: `-# ✅ Stopped watching <#${channel.id}>`, ephemeral: true });
+        await interaction.reply({ content: `-# ✅ Stopped watching <#${channel.id}>`, flags: MessageFlags.Ephemeral });
       } else {
-        await interaction.reply({ content: `-# *⚠️ <#${channel.id}> wasn't being watched*`, ephemeral: true });
+        await interaction.reply({ content: `-# *⚠️ <#${channel.id}> wasn't being watched*`, flags: MessageFlags.Ephemeral });
       }
       break;
     }
     case 'list': {
       const channels = getWatchedChannels(guildId);
       if (channels.length === 0) {
-        await interaction.reply({ content: '-# No channels are being watched. Use `/eve channel add` to add one.', ephemeral: true });
+        await interaction.reply({ content: '-# No channels are being watched. Use `/eve channel add` to add one.', flags: MessageFlags.Ephemeral });
       } else {
         const list = channels.map((id) => `<#${id}>`).join(', ');
-        await interaction.reply({ content: `-# Watched channels: ${list}`, ephemeral: true });
+        await interaction.reply({ content: `-# Watched channels: ${list}`, flags: MessageFlags.Ephemeral });
       }
       break;
     }
@@ -158,7 +159,7 @@ async function handleChannelCommands(
 async function handleRoleSet(interaction: ChatInputCommandInteraction, guildId: string): Promise<void> {
   const role = interaction.options.getRole('role', true);
   setTriggerRole(guildId, role.id);
-  await interaction.reply({ content: `-# ✅ Trigger role set to <@&${role.id}>`, ephemeral: true });
+  await interaction.reply({ content: `-# ✅ Trigger role set to <@&${role.id}>`, flags: MessageFlags.Ephemeral });
 }
 
 async function handleEmojiSet(interaction: ChatInputCommandInteraction, guildId: string): Promise<void> {
@@ -166,13 +167,13 @@ async function handleEmojiSet(interaction: ChatInputCommandInteraction, guildId:
   const { valid, warning } = validateEmoji(emoji, interaction.guild!);
 
   if (!valid) {
-    await interaction.reply({ content: `-# *⚠️ ${warning} The emoji was not saved.*`, ephemeral: true });
+    await interaction.reply({ content: `-# *⚠️ ${warning} The emoji was not saved.*`, flags: MessageFlags.Ephemeral });
     return;
   }
 
   setGuildEmoji(guildId, emoji);
   const message = `-# ✅ Default RSVP emoji set to ${emoji}`;
-  await interaction.reply({ content: warning ? `${message}\n-# *⚠️ ${warning}*` : message, ephemeral: true });
+  await interaction.reply({ content: warning ? `${message}\n-# *⚠️ ${warning}*` : message, flags: MessageFlags.Ephemeral });
 }
 
 async function handleTimezoneSet(interaction: ChatInputCommandInteraction, guildId: string): Promise<void> {
@@ -184,13 +185,13 @@ async function handleTimezoneSet(interaction: ChatInputCommandInteraction, guild
   } catch {
     await interaction.reply({
       content: `-# *⚠️ Invalid timezone: \`${timezone}\`. Please select a timezone from the available options.*`,
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
     return;
   }
 
   setGuildTimezone(guildId, timezone);
-  await interaction.reply({ content: `-# ✅ Timezone set to ${getTimezoneLabel(timezone)}`, ephemeral: true });
+  await interaction.reply({ content: `-# ✅ Timezone set to ${getTimezoneLabel(timezone)}`, flags: MessageFlags.Ephemeral });
 }
 
 async function handleStatus(interaction: ChatInputCommandInteraction, guildId: string): Promise<void> {
@@ -221,5 +222,5 @@ async function handleStatus(interaction: ChatInputCommandInteraction, guildId: s
     color: 0x5865f2,
   };
 
-  await interaction.reply({ embeds: [embed], ephemeral: true });
+  await interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
 }

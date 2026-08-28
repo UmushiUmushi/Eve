@@ -1,5 +1,6 @@
 import { MessageReaction, User, PartialMessageReaction, PartialUser, GuildScheduledEvent, PartialGuildScheduledEvent } from 'discord.js';
 import { getTrackedEventByMessage, getTrackedEventByScheduledEvent } from '../database/queries.js';
+import { contextLogger } from '../util/log.js';
 
 export async function handleReactionAdd(
   reaction: MessageReaction | PartialMessageReaction,
@@ -35,7 +36,11 @@ export async function handleReactionAdd(
       await thread.members.add(user.id);
     }
   } catch (err) {
-    console.error('Failed to add user to thread via reaction:', err);
+    contextLogger({
+      guildId: tracked.guild_id,
+      messageId: tracked.message_id,
+      userId: user.id,
+    }).warn({ err, threadId: tracked.thread_id }, 'Failed to add user to thread via reaction');
   }
 }
 
@@ -55,6 +60,10 @@ export async function handleScheduledEventUserAdd(
       await thread.members.add(user.id);
     }
   } catch (err) {
-    console.error('Failed to add user to thread via scheduled event interest:', err);
+    contextLogger({
+      guildId: tracked.guild_id,
+      messageId: tracked.message_id,
+      userId: user.id,
+    }).warn({ err, threadId: tracked.thread_id }, 'Failed to add user to thread via scheduled event interest');
   }
 }

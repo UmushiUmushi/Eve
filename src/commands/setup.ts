@@ -190,7 +190,7 @@ export async function handleSetupChannelSelect(interaction: ChannelSelectMenuInt
   const key = setupKey(interaction.user.id, interaction.guildId!);
   const state = pendingSetups.get(key);
   if (!state) {
-    await interaction.reply({ content: '-# Setup session expired. Run `/eve setup` again.', ephemeral: true });
+    await interaction.reply({ content: '-# Setup session expired. Run `/eve setup` again.', flags: MessageFlags.Ephemeral });
     return;
   }
 
@@ -203,7 +203,7 @@ export async function handleSetupRoleSelect(interaction: RoleSelectMenuInteracti
   const key = setupKey(interaction.user.id, interaction.guildId!);
   const state = pendingSetups.get(key);
   if (!state) {
-    await interaction.reply({ content: '-# Setup session expired. Run `/eve setup` again.', ephemeral: true });
+    await interaction.reply({ content: '-# Setup session expired. Run `/eve setup` again.', flags: MessageFlags.Ephemeral });
     return;
   }
 
@@ -216,7 +216,7 @@ export async function handleSetupTimezoneSelect(interaction: StringSelectMenuInt
   const key = setupKey(interaction.user.id, interaction.guildId!);
   const state = pendingSetups.get(key);
   if (!state) {
-    await interaction.reply({ content: '-# Setup session expired. Run `/eve setup` again.', ephemeral: true });
+    await interaction.reply({ content: '-# Setup session expired. Run `/eve setup` again.', flags: MessageFlags.Ephemeral });
     return;
   }
 
@@ -230,17 +230,17 @@ export async function handleSetupConfirm(interaction: ButtonInteraction): Promis
   const key = setupKey(interaction.user.id, guildId);
   const state = pendingSetups.get(key);
   if (!state) {
-    await interaction.reply({ content: '-# Setup session expired. Run `/eve setup` again.', ephemeral: true });
+    await interaction.reply({ content: '-# Setup session expired. Run `/eve setup` again.', flags: MessageFlags.Ephemeral });
     return;
   }
 
   if (state.channels.length === 0) {
-    await interaction.reply({ content: '-# Please select at least one channel.', ephemeral: true });
+    await interaction.reply({ content: '-# Please select at least one channel.', flags: MessageFlags.Ephemeral });
     return;
   }
 
   if (!state.roleId) {
-    await interaction.reply({ content: '-# Please select a trigger role.', ephemeral: true });
+    await interaction.reply({ content: '-# Please select a trigger role.', flags: MessageFlags.Ephemeral });
     return;
   }
 

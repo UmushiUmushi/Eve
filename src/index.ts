@@ -1,34 +1,35 @@
 import 'dotenv/config';
-import {
-  Client,
-  GatewayIntentBits,
-  Partials,
-  REST,
-  Routes,
-  Events,
-} from 'discord.js';
-import { eveCommand, handleEveCommand } from './commands/general.js';
-import { createEventContextMenu, handleCreateEventContextMenu, deleteEventContextMenu, handleDeleteEventContextMenu } from './commands/context-menus.js';
-import {
-  handleSetupChannelSelect,
-  handleSetupRoleSelect,
-  handleSetupTimezoneSelect,
-  handleSetupConfirm,
-} from './commands/setup.js';
+import { Client, GatewayIntentBits, Partials, REST, Routes, Events } from 'discord.js';
+import { eveCommand } from './commands/general.js';
+import { createEventContextMenu, deleteEventContextMenu } from './commands/context-menus.js';
+import { routeInteraction } from './interactions.js';
 import { handleMessage, handleMessageDelete } from './events/detect.js';
-import { handleButton, handleModal, handleLocationTypeSelect } from './events/preview.js';
 import { handleReactionAdd, handleScheduledEventUserAdd } from './events/rsvp.js';
-import { handleDeleteButton, handleDeleteModal, handleScheduledEventDelete, handleThreadDelete } from './events/delete.js';
+import { handleScheduledEventDelete, handleThreadDelete } from './events/delete.js';
 import { startPruning, stopPruning } from './util/pruning.js';
 import { getAllPendingDetections, removePendingDetection } from './database/queries.js';
-import { closeDatabase } from './database/connection.js';
+import { initDatabase, closeDatabase } from './database/connection.js';
+import { checkNlpService } from './parser/nlp-client.js';
+import { startHeartbeat, stopHeartbeat } from './util/health.js';
+import { log } from './util/log.js';
 
 const token = process.env.DISCORD_TOKEN;
 const clientId = process.env.DISCORD_CLIENT_ID;
 const devGuildId = process.env.DISCORD_DEV_GUILD_ID;
 
 if (!token || !clientId) {
-  console.error('Missing DISCORD_TOKEN or DISCORD_CLIENT_ID in environment variables.');
+  log.fatal('Missing DISCORD_TOKEN or DISCORD_CLIENT_ID in environment variables.');
+  process.exit(1);
+}
+
+// Open the database and run migrations before touching Discord. Doing this
+// lazily meant a migration failure surfaced as an unhandled rejection inside
+// the ClientReady handler — the bot appeared online with every database-backed
+// action failing. Fail here instead, loudly, before anyone can interact.
+try {
+  initDatabase();
+} catch (err) {
+  log.fatal({ err }, 'Database initialization failed — refusing to start');
   process.exit(1);
 }
 
@@ -43,27 +44,31 @@ const client = new Client({
   partials: [Partials.Message, Partials.Channel, Partials.Reaction],
 });
 
-// Register slash commands on startup
 async function registerCommands(): Promise<void> {
   const rest = new REST({ version: '10' }).setToken(token!);
   try {
-    const commands = [eveCommand.toJSON(), createEventContextMenu.toJSON(), deleteEventContextMenu.toJSON()];
+    const commands = [
+      eveCommand.toJSON(),
+      createEventContextMenu.toJSON(),
+      deleteEventContextMenu.toJSON(),
+    ];
     if (devGuildId) {
-      console.log(`Registering slash commands to dev guild ${devGuildId}...`);
       await rest.put(Routes.applicationGuildCommands(clientId!, devGuildId), { body: commands });
+      log.info({ devGuildId }, 'Registered slash commands to dev guild');
     } else {
-      console.log('Registering slash commands globally...');
       await rest.put(Routes.applicationCommands(clientId!), { body: commands });
+      log.info('Registered slash commands globally');
     }
-    console.log('Slash commands registered.');
   } catch (err) {
-    console.error('Failed to register slash commands:', err);
+    log.error({ err }, 'Failed to register slash commands');
   }
 }
 
-// Clean up all pending detection messages from before a restart.
-// In-memory pending event state doesn't survive restarts, so these
-// buttons would be non-functional — delete them to avoid confusion.
+/**
+ * Clean up all pending detection messages from before a restart.
+ * In-memory pending event state doesn't survive restarts, so these
+ * buttons would be non-functional — delete them to avoid confusion.
+ */
 async function cleanupPendingDetections(): Promise<void> {
   const pending = getAllPendingDetections();
   for (const detection of pending) {
@@ -73,82 +78,86 @@ async function cleanupPendingDetections(): Promise<void> {
         const msg = await channel.messages.fetch(detection.detection_message_id);
         await msg.delete();
       }
-    } catch {
-      // Message already deleted or channel inaccessible
+    } catch (err) {
+      log.debug({ err, detectionMessageId: detection.detection_message_id },
+        'Stale detection message already gone');
     }
     removePendingDetection(detection.detection_message_id);
   }
   if (pending.length > 0) {
-    console.log(`Cleaned up ${pending.length} pending detection message(s) from previous session.`);
+    log.info({ count: pending.length }, 'Cleaned up pending detection messages from previous session');
+  }
+}
+
+/**
+ * The NLP sidecar is required for parsing. With only a 2s request timeout, a
+ * misconfigured URL otherwise shows up as event detection quietly doing
+ * nothing, possibly hours later. Say so at boot instead.
+ */
+async function preflightNlp(): Promise<void> {
+  const { ok, url, detail } = await checkNlpService();
+  if (ok) {
+    log.info({ url }, 'NLP service reachable');
+  } else {
+    log.error({ url, detail },
+      'NLP service is NOT reachable — event parsing will fail until it is. Check NLP_SERVICE_URL.');
   }
 }
 
 client.once(Events.ClientReady, async (readyClient) => {
-  console.log(`Logged in as ${readyClient.user.tag}`);
+  log.info({ user: readyClient.user.tag, guilds: readyClient.guilds.cache.size }, 'Logged in');
+  startHeartbeat(readyClient);
   await registerCommands();
+  await preflightNlp();
   await cleanupPendingDetections();
   startPruning();
 });
 
-// Slash command handler
-client.on(Events.InteractionCreate, async (interaction) => {
-  if (interaction.isChatInputCommand() && interaction.commandName === 'eve') {
-    await handleEveCommand(interaction);
-  } else if (interaction.isMessageContextMenuCommand() && interaction.commandName === 'Create Event') {
-    await handleCreateEventContextMenu(interaction);
-  } else if (interaction.isMessageContextMenuCommand() && interaction.commandName === 'Delete Event') {
-    await handleDeleteEventContextMenu(interaction);
-  } else if (interaction.isButton()) {
-    if (interaction.customId === 'eve_setup_confirm') {
-      await handleSetupConfirm(interaction);
-    } else if (interaction.customId.startsWith('eve_del')) {
-      await handleDeleteButton(interaction);
-    } else {
-      await handleButton(interaction);
-    }
-  } else if (interaction.isModalSubmit()) {
-    if (interaction.customId.startsWith('eve_delmodal_')) {
-      await handleDeleteModal(interaction);
-    } else {
-      await handleModal(interaction);
-    }
-  } else if (interaction.isChannelSelectMenu() && interaction.customId === 'eve_setup_channels') {
-    await handleSetupChannelSelect(interaction);
-  } else if (interaction.isRoleSelectMenu() && interaction.customId === 'eve_setup_role') {
-    await handleSetupRoleSelect(interaction);
-  } else if (interaction.isStringSelectMenu()) {
-    if (interaction.customId === 'eve_setup_timezone') {
-      await handleSetupTimezoneSelect(interaction);
-    } else if (interaction.customId.startsWith('eve_loctype_')) {
-      await handleLocationTypeSelect(interaction);
-    }
-  }
-});
-
-// Message handler (event detection)
+client.on(Events.InteractionCreate, routeInteraction);
 client.on(Events.MessageCreate, handleMessage);
-
-// Reaction handler (RSVP tracking)
 client.on(Events.MessageReactionAdd, handleReactionAdd);
-
-// Scheduled event interest tracking (RSVP via "Interested")
 client.on(Events.GuildScheduledEventUserAdd, handleScheduledEventUserAdd);
-
-// Cleanup handlers (orphan detection)
 client.on(Events.MessageDelete, handleMessageDelete);
 client.on(Events.GuildScheduledEventDelete, handleScheduledEventDelete);
 client.on(Events.ThreadDelete, handleThreadDelete);
 
+client.on(Events.Error, (err) => log.error({ err }, 'Discord client error'));
+client.on(Events.ShardDisconnect, (event, shardId) =>
+  log.warn({ shardId, code: event.code }, 'Shard disconnected'));
+client.on(Events.ShardReconnecting, (shardId) => log.info({ shardId }, 'Shard reconnecting'));
+
+process.on('unhandledRejection', (err) => log.error({ err }, 'Unhandled promise rejection'));
+process.on('uncaughtException', (err) => {
+  log.fatal({ err }, 'Uncaught exception — exiting');
+  process.exit(1);
+});
+
 // Graceful shutdown
-function shutdown(signal: string): void {
-  console.log(`Received ${signal}, shutting down...`);
+let shuttingDown = false;
+
+async function shutdown(signal: string): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+
+  log.info({ signal }, 'Shutting down');
   stopPruning();
-  client.destroy();
+  stopHeartbeat();
+
+  try {
+    await client.destroy();
+  } catch (err) {
+    log.warn({ err }, 'Error closing Discord connection');
+  }
+
   closeDatabase();
+  log.info('Shutdown complete');
   process.exit(0);
 }
 
-process.on('SIGTERM', () => shutdown('SIGTERM'));
-process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('SIGINT', () => void shutdown('SIGINT'));
 
-client.login(token);
+client.login(token).catch((err) => {
+  log.fatal({ err }, 'Failed to log in to Discord');
+  process.exit(1);
+});

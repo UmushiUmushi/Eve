@@ -1,4 +1,4 @@
-import { Client, Guild } from 'discord.js';
+import { Guild } from 'discord.js';
 
 // Matches Discord custom emoji format: <:name:id> or <a:name:id>
 const CUSTOM_EMOJI_REGEX = /^<a?:(\w+):(\d+)>$/;

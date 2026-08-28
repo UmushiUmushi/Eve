@@ -7,6 +7,8 @@ import {
   MessageFlags,
 } from 'discord.js';
 import type { TextDisplayComponentData } from 'discord.js';
+import { contextLogger, correlationId } from './log.js';
+import { EPHEMERAL } from './discord.js';
 
 // ==============================
 // Error classes
@@ -17,6 +19,15 @@ export class EveError extends Error {
     super(message);
     this.name = 'EveError';
   }
+}
+
+/**
+ * Join a message with an optional detail, ending in exactly one full stop.
+ * Discord's own error strings usually end in a period already.
+ */
+function withDetail(message: string, detail?: string): string {
+  if (!detail) return `${message}.`;
+  return `${message} — ${detail.trim().replace(/\.+$/, '')}.`;
 }
 
 export class EventExpiredError extends EveError {
@@ -35,21 +46,21 @@ export class AlreadyTrackedError extends EveError {
 
 export class ThreadExistsError extends EveError {
   constructor(detail?: string) {
-    super(`This message already has a thread${detail ? ` — ${detail}` : ''}.`);
+    super(withDetail('This message already has a thread', detail));
     this.name = 'ThreadExistsError';
   }
 }
 
 export class ThreadCreationError extends EveError {
   constructor(detail?: string) {
-    super(`Failed to create event thread${detail ? ` — ${detail}` : ''}.`);
+    super(withDetail('Failed to create event thread', detail));
     this.name = 'ThreadCreationError';
   }
 }
 
 export class EventCreationError extends EveError {
   constructor(detail?: string) {
-    super(`Failed to create scheduled event${detail ? ` — ${detail}` : ''}.`);
+    super(withDetail('Failed to create scheduled event', detail));
     this.name = 'EventCreationError';
   }
 }
@@ -72,24 +83,37 @@ export class CleanupPromptExpiredError extends EveError {
 // Interaction error handler
 // ==============================
 
-type Interaction = ButtonInteraction | ModalSubmitInteraction | MessageContextMenuCommandInteraction | StringSelectMenuInteraction;
+type Interaction =
+  | ButtonInteraction
+  | ModalSubmitInteraction
+  | MessageContextMenuCommandInteraction
+  | StringSelectMenuInteraction;
 
 /**
  * Send a user-facing error message for a known or unknown error.
  * Handles both deferred and non-deferred interactions.
  */
 export async function handleInteractionError(interaction: Interaction, error: unknown): Promise<void> {
-  const message = formatErrorMessage(error);
+  const message = formatErrorMessage(interaction, error);
 
-  if (interaction.deferred || interaction.replied) {
-    await interaction.editReply({
-      components: [
-        { type: ComponentType.TextDisplay, content: message } as TextDisplayComponentData,
-      ],
-      flags: [MessageFlags.IsComponentsV2],
-    });
-  } else {
-    await interaction.reply({ content: message, ephemeral: true });
+  try {
+    if (interaction.deferred || interaction.replied) {
+      await interaction.editReply({
+        components: [
+          { type: ComponentType.TextDisplay, content: message } as TextDisplayComponentData,
+        ],
+        flags: [MessageFlags.IsComponentsV2],
+      });
+    } else {
+      await interaction.reply({ content: message, ...EPHEMERAL });
+    }
+  } catch (err) {
+    // The interaction token may have expired, or the reply may have been
+    // deleted. Nothing further we can show the user — but this must be visible.
+    contextLogger({
+      guildId: interaction.guildId,
+      userId: interaction.user.id,
+    }).error({ err, original: error }, 'Could not deliver error message to user');
   }
 }
 
@@ -107,14 +131,25 @@ export function extractDiscordErrorDetail(message: string): string {
   return message;
 }
 
-function formatErrorMessage(error: unknown): string {
+/**
+ * Typed EveErrors carry text written for users, so they are shown verbatim.
+ *
+ * Anything else is an internal failure whose message may name a filesystem
+ * path, an internal hostname, or a SQLite detail — none of which belongs in a
+ * Discord channel. Those are logged against a short id that the user can quote
+ * in a bug report.
+ */
+function formatErrorMessage(interaction: Interaction, error: unknown): string {
   if (error instanceof EveError) {
     return `-# ${error.message}`;
   }
 
-  console.error('Unexpected error:', error);
+  const id = correlationId();
+  contextLogger({
+    guildId: interaction.guildId,
+    channelId: interaction.channelId,
+    userId: interaction.user.id,
+  }).error({ err: error, correlationId: id }, 'Unhandled interaction error');
 
-  const detail = error instanceof Error ? error.message : String(error);
-  return `-# Something went wrong — ${detail}`;
+  return `-# Something went wrong. If you report this, quote reference \`${id}\`.`;
 }
-
