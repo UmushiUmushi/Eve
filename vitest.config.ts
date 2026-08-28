@@ -17,14 +17,20 @@ export default defineConfig({
       // A ratchet, not a target: set just below current coverage so a drop
       // fails CI. Raise these as coverage grows; never lower them to go green.
       //
-      // Known gap: the Discord interaction handlers (preview, delete, detect,
-      // context-menus, setup) are largely uncovered — they need an interaction
-      // mocking harness. Everything pure or database-backed is well covered.
+      // Known gap: seven files that orchestrate live discord.js objects —
+      // preview, detect, delete, create, context-menus, setup, general. Covering
+      // them means hand-building fakes for Interaction, Message, Guild and
+      // ThreadChannel, and those fakes encode assumptions about discord.js that
+      // can drift from the real library without any test failing. That is a
+      // test that reports confidence it does not have.
+      //
+      // Everything reachable without that harness is covered: util 98%,
+      // database 95%, parser 100%, and the pure event modules at 100%.
       thresholds: {
-        lines: 28,
-        functions: 57,
-        branches: 20,
-        statements: 29,
+        lines: 37,
+        functions: 66,
+        branches: 32,
+        statements: 37,
       },
     },
   },
