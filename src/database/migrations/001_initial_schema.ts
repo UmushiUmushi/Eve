@@ -7,7 +7,7 @@ const migration: Migration = {
     CREATE TABLE IF NOT EXISTS guild_config (
       guild_id      TEXT PRIMARY KEY,
       default_emoji TEXT NOT NULL DEFAULT '🎟️',
-      timezone      TEXT NOT NULL DEFAULT 'America/Los_Angeles'
+      timezone      TEXT NOT NULL DEFAULT 'America/Vancouver'
     );
 
     CREATE TABLE IF NOT EXISTS watched_channels (

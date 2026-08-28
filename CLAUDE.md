@@ -75,7 +75,7 @@ CREATE TABLE migrations (
 CREATE TABLE guild_config (
   guild_id TEXT PRIMARY KEY,
   default_emoji TEXT NOT NULL DEFAULT '🎟️',
-  timezone TEXT NOT NULL DEFAULT 'America/Los_Angeles'
+  timezone TEXT NOT NULL DEFAULT 'America/Vancouver'
 );
 
 CREATE TABLE watched_channels (

@@ -4,7 +4,7 @@ export const TIMEZONES = [
   { label: 'UTC-11: American Samoa', value: 'Pacific/Pago_Pago' },
   { label: 'UTC-10: Hawaii', value: 'Pacific/Honolulu' },
   { label: 'UTC-9: Alaska', value: 'America/Anchorage' },
-  { label: 'UTC-8: Pacific Time (US/Canada)', value: 'America/Los_Angeles' },
+  { label: 'UTC-8: Pacific Time (US/Canada)', value: 'America/Vancouver' },
   { label: 'UTC-7: Mountain Time (US/Canada)', value: 'America/Denver' },
   { label: 'UTC-6: Central Time (US/Canada)', value: 'America/Chicago' },
   { label: 'UTC-5: Eastern Time (US/Canada)', value: 'America/New_York' },
@@ -28,7 +28,7 @@ export const TIMEZONES = [
 ] as const;
 
 /** Schema default for new guilds. Must be one of TIMEZONES above. */
-export const DEFAULT_TIMEZONE = 'America/Los_Angeles';
+export const DEFAULT_TIMEZONE = 'America/Vancouver';
 
 export function getTimezoneLabel(iana: string): string {
   return TIMEZONES.find((tz) => tz.value === iana)?.label ?? iana;
