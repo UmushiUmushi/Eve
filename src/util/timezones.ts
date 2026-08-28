@@ -27,6 +27,9 @@ export const TIMEZONES = [
   { label: 'UTC+12: New Zealand (Auckland)', value: 'Pacific/Auckland' },
 ] as const;
 
+/** Schema default for new guilds. Must be one of TIMEZONES above. */
+export const DEFAULT_TIMEZONE = 'America/Los_Angeles';
+
 export function getTimezoneLabel(iana: string): string {
   return TIMEZONES.find((tz) => tz.value === iana)?.label ?? iana;
 }

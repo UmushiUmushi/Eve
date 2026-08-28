@@ -59,3 +59,11 @@ export interface PendingDeletion {
   info: DeleteFlowInfo;
   detectionMessageId?: string; // Public cleanup prompt (from auto-detection)
 }
+
+export interface PendingDetection {
+  guild_id: string;
+  channel_id: string;
+  detection_message_id: string;
+  original_message_id: string;
+  created_at: string;
+}

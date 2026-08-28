@@ -1,11 +1,21 @@
 import Database from 'better-sqlite3';
 import crypto from 'crypto';
 
+/**
+ * A migration is plain SQL, not a function.
+ *
+ * Checksums are derived from the `up` string. An earlier version of this
+ * migrator hashed `fn.toString()`, which produced different values under
+ * `tsx` (TypeScript source) and `node dist/` (tsc output — re-indented and
+ * type-stripped). A database migrated in development then refused to start
+ * in the container. SQL strings are identical in both runtimes and survive
+ * reformatting of the surrounding file.
+ */
 export interface Migration {
   id: number;
   name: string;
-  up: (db: Database.Database) => void;
-  down: (db: Database.Database) => void;
+  up: string;
+  down: string;
 }
 
 interface MigrationRecord {
@@ -26,11 +36,33 @@ function ensureMigrationsTable(db: Database.Database): void {
   `);
 }
 
-function checksum(fn: (db: Database.Database) => void): string {
-  return crypto.createHash('sha256').update(fn.toString()).digest('hex').slice(0, 16);
+export function checksum(sql: string): string {
+  return crypto.createHash('sha256').update(sql).digest('hex').slice(0, 16);
 }
 
-export function runMigrations(db: Database.Database, migrations: Migration[]): void {
+export interface MigrationStatus {
+  id: number;
+  name: string;
+  applied: boolean;
+  appliedAt: string | null;
+}
+
+export function getMigrationStatus(db: Database.Database, migrations: Migration[]): MigrationStatus[] {
+  ensureMigrationsTable(db);
+  const applied = db.prepare('SELECT * FROM migrations ORDER BY id').all() as MigrationRecord[];
+  const appliedMap = new Map(applied.map((r) => [r.id, r]));
+
+  return [...migrations]
+    .sort((a, b) => a.id - b.id)
+    .map((m) => ({
+      id: m.id,
+      name: m.name,
+      applied: appliedMap.has(m.id),
+      appliedAt: appliedMap.get(m.id)?.applied_at ?? null,
+    }));
+}
+
+export function runMigrations(db: Database.Database, migrations: Migration[]): number {
   ensureMigrationsTable(db);
 
   // Sort by id to guarantee order
@@ -59,14 +91,14 @@ export function runMigrations(db: Database.Database, migrations: Migration[]): v
   }
 
   // Apply pending migrations
+  let count = 0;
   for (const migration of sorted) {
     if (appliedMap.has(migration.id)) continue;
 
-    console.log(`Applying migration ${migration.id}: ${migration.name}`);
     const hash = checksum(migration.up);
 
     const runInTransaction = db.transaction(() => {
-      migration.up(db);
+      db.exec(migration.up);
       db.prepare('INSERT INTO migrations (id, name, checksum) VALUES (?, ?, ?)').run(
         migration.id,
         migration.name,
@@ -75,16 +107,18 @@ export function runMigrations(db: Database.Database, migrations: Migration[]): v
     });
 
     runInTransaction();
+    count++;
   }
+
+  return count;
 }
 
-export function rollbackMigration(db: Database.Database, migrations: Migration[]): void {
+export function rollbackMigration(db: Database.Database, migrations: Migration[]): Migration | null {
   ensureMigrationsTable(db);
 
   const applied = db.prepare('SELECT * FROM migrations ORDER BY id DESC LIMIT 1').all() as MigrationRecord[];
   if (applied.length === 0) {
-    console.log('No migrations to roll back.');
-    return;
+    return null;
   }
 
   const last = applied[0];
@@ -93,12 +127,11 @@ export function rollbackMigration(db: Database.Database, migrations: Migration[]
     throw new Error(`Cannot roll back migration ${last.id} (${last.name}) — not found in code.`);
   }
 
-  console.log(`Rolling back migration ${migration.id}: ${migration.name}`);
-
   const runInTransaction = db.transaction(() => {
-    migration.down(db);
+    db.exec(migration.down);
     db.prepare('DELETE FROM migrations WHERE id = ?').run(migration.id);
   });
 
   runInTransaction();
+  return migration;
 }

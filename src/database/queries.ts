@@ -1,5 +1,5 @@
 import { getDatabase } from './connection.js';
-import type { GuildConfig } from '../types.js';
+import type { GuildConfig, TrackedEvent, PendingDetection } from '../types.js';
 
 // --- Guild Config ---
 
@@ -71,19 +71,6 @@ export function getTriggerRole(guildId: string): string | null {
 
 // --- Tracked Events ---
 
-export interface TrackedEventRow {
-  id: number;
-  guild_id: string;
-  channel_id: string;
-  message_id: string;
-  thread_id: string;
-  scheduled_event_id: string | null;
-  rsvp_emoji: string;
-  created_by: string;
-  created_at: string;
-  event_end: string | null;
-}
-
 export function addTrackedEvent(
   guildId: string,
   channelId: string,
@@ -103,22 +90,22 @@ export function addTrackedEvent(
   return result.lastInsertRowid as number;
 }
 
-export function getTrackedEventByMessage(messageId: string): TrackedEventRow | undefined {
+export function getTrackedEventByMessage(messageId: string): TrackedEvent | undefined {
   return getDatabase()
     .prepare('SELECT * FROM tracked_events WHERE message_id = ?')
-    .get(messageId) as TrackedEventRow | undefined;
+    .get(messageId) as TrackedEvent | undefined;
 }
 
-export function getTrackedEventByScheduledEvent(scheduledEventId: string): TrackedEventRow | undefined {
+export function getTrackedEventByScheduledEvent(scheduledEventId: string): TrackedEvent | undefined {
   return getDatabase()
     .prepare('SELECT * FROM tracked_events WHERE scheduled_event_id = ?')
-    .get(scheduledEventId) as TrackedEventRow | undefined;
+    .get(scheduledEventId) as TrackedEvent | undefined;
 }
 
-export function getTrackedEventByThread(threadId: string): TrackedEventRow | undefined {
+export function getTrackedEventByThread(threadId: string): TrackedEvent | undefined {
   return getDatabase()
     .prepare('SELECT * FROM tracked_events WHERE thread_id = ?')
-    .get(threadId) as TrackedEventRow | undefined;
+    .get(threadId) as TrackedEvent | undefined;
 }
 
 export function removeTrackedEvent(messageId: string): boolean {
@@ -134,12 +121,12 @@ export function clearScheduledEventId(messageId: string): void {
     .run(messageId);
 }
 
-export function getExpiredTrackedEvents(days: number): TrackedEventRow[] {
+export function getExpiredTrackedEvents(days: number): TrackedEvent[] {
   return getDatabase()
     .prepare(
       `SELECT * FROM tracked_events WHERE event_end IS NOT NULL AND event_end < datetime('now', ? || ' days')`,
     )
-    .all(-days) as TrackedEventRow[];
+    .all(-days) as TrackedEvent[];
 }
 
 // --- Pending Detections ---
@@ -165,28 +152,16 @@ export function removePendingDetection(detectionMessageId: string): boolean {
   return result.changes > 0;
 }
 
-export function getExpiredPendingDetections() {
+export function getExpiredPendingDetections(): PendingDetection[] {
   return getDatabase()
     .prepare(
       `SELECT * FROM pending_detections WHERE created_at < datetime('now', '-24 hours')`,
     )
-    .all() as {
-    guild_id: string;
-    channel_id: string;
-    detection_message_id: string;
-    original_message_id: string;
-    created_at: string;
-  }[];
+    .all() as PendingDetection[];
 }
 
-export function getAllPendingDetections() {
+export function getAllPendingDetections(): PendingDetection[] {
   return getDatabase()
     .prepare(`SELECT * FROM pending_detections`)
-    .all() as {
-    guild_id: string;
-    channel_id: string;
-    detection_message_id: string;
-    original_message_id: string;
-    created_at: string;
-  }[];
+    .all() as PendingDetection[];
 }
