@@ -104,10 +104,14 @@ build takes a few minutes — the sidecar downloads a spaCy language model.
 ### Running on a server from published images
 
 `docker-compose.prod.yml` pulls `eve` and `eve-nlp` from GitHub Container
-Registry, so the server never needs a source checkout. It also runs
-[Watchtower](https://containrrr.dev/watchtower/), which polls for new images and
-recreates containers automatically — waiting for the replacement to pass its
-health check before retiring the old one.
+Registry, so the server never needs a source checkout.
+
+It does not declare a [Watchtower](https://containrrr.dev/watchtower/) container,
+on the assumption that one already runs on the host. Both services are labelled
+`com.centurylinklabs.watchtower.enable=true`, so they are picked up whether or
+not that instance uses `--label-enable`. Since both declare real health checks,
+Watchtower waits for a replacement to pass its check before retiring the
+container it replaces.
 
 ```bash
 # On the server: only these two files plus .env are needed

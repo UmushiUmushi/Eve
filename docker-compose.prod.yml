@@ -1,10 +1,13 @@
 # Production: pulls published images, no source checkout required.
 #
-#   docker compose -f docker-compose.prod.yml up -d
+#   docker compose -f docker-compose.prod.yml up -d --wait
 #
-# Watchtower polls ghcr.io and recreates a container when a new image appears.
-# Because both services declare real health checks, it waits for the
-# replacement to be healthy before retiring the old one.
+# Updates are handled by a Watchtower instance running separately on the host,
+# not declared here. Both services carry
+# `com.centurylinklabs.watchtower.enable=true` so they are picked up whether or
+# not that instance runs with --label-enable. Because both declare real health
+# checks, Watchtower waits for a replacement to be healthy before retiring the
+# container it replaces.
 services:
   eve:
     image: ghcr.io/umushiumushi/eve:latest
@@ -40,13 +43,6 @@ services:
       start_period: 40s
     labels:
       - com.centurylinklabs.watchtower.enable=true
-
-  watchtower:
-    image: containrrr/watchtower:latest
-    restart: unless-stopped
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-    command: --interval 300 --cleanup --label-enable
 
 volumes:
   eve-data:
