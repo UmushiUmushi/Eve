@@ -241,3 +241,42 @@ async def test_bare_time_is_today(client: AsyncClient):
     assert data["time"] == "20:00"
     assert data["confidence"]["date"] is True
     assert data["confidence"]["time"] is True
+
+
+@pytest.mark.anyio
+async def test_health_reports_model_and_debug_state(client: AsyncClient):
+    resp = await client.get("/health")
+    data = resp.json()
+    assert data["status"] == "ok"
+    assert data["model"]
+    # /debug is a development tool and must stay off unless EVE_DEBUG is set.
+    assert data["debug"] is False
+
+
+@pytest.mark.anyio
+async def test_debug_endpoint_is_not_exposed_by_default(client: AsyncClient):
+    resp = await client.post("/debug", json={"text": "Game night"})
+    assert resp.status_code == 404
+
+
+@pytest.mark.anyio
+async def test_overnight_range_is_returned_as_given(client: AsyncClient):
+    """The Node side rolls the end onto the next day; the parser just reports it."""
+    resp = await client.post("/parse", json={"text": "Party 10pm-2am"})
+    data = resp.json()
+    assert data["time"] == "22:00-02:00"
+
+
+@pytest.mark.anyio
+async def test_empty_text_does_not_error(client: AsyncClient):
+    resp = await client.post("/parse", json={"text": ""})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["confidence"]["title"] is False
+
+
+@pytest.mark.anyio
+async def test_invalid_timezone_falls_back(client: AsyncClient):
+    resp = await client.post("/parse", json={"text": "Event tomorrow at 7pm", "timezone": "Mars/Olympus"})
+    assert resp.status_code == 200
+    assert resp.json()["time"] == "19:00"
