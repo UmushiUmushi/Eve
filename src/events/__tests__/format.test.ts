@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatCreateResult } from '../create.js';
+import { formatCreateResult, buildEventDescription } from '../create.js';
 import { formatDeleteResult } from '../delete.js';
 
 const THREAD = 'https://discord.com/channels/1/2';
@@ -43,5 +43,44 @@ describe('formatDeleteResult', () => {
 
   it('handles an empty result list without crashing', () => {
     expect(() => formatDeleteResult([])).not.toThrow();
+  });
+});
+
+describe('buildEventDescription', () => {
+  const START = 1_781_000_000;
+
+  it('strips the trigger role from the description shown on the event', () => {
+    const out = buildEventDescription("<@&123> Who's up for boardgame night?", START);
+    expect(out).not.toContain('<@&123>');
+    expect(out).toContain("Who's up for boardgame night?");
+  });
+
+  it('appends a relative timestamp', () => {
+    expect(buildEventDescription('Game night', START)).toContain(`<t:${START}:R>`);
+  });
+
+  it('adds the thread link only once the thread exists', () => {
+    expect(buildEventDescription('Game night', START)).not.toContain('Go to Thread');
+    expect(buildEventDescription('Game night', START, 'https://discord.com/channels/1/2'))
+      .toContain('[Go to Thread](https://discord.com/channels/1/2)');
+  });
+
+  it('separates the body from the timestamp with a blank line', () => {
+    expect(buildEventDescription('Game night', START)).toBe(`Game night\n\n<t:${START}:R>`);
+  });
+
+  it('omits the leading blank lines when the message was only a mention', () => {
+    expect(buildEventDescription('<@&123>', START)).toBe(`<t:${START}:R>`);
+  });
+
+  it('truncates the body to 800 characters', () => {
+    const out = buildEventDescription('x'.repeat(1000), START);
+    expect(out.split('\n')[0]).toHaveLength(800);
+  });
+
+  it('strips before truncating, so the budget is spent on content', () => {
+    const mentions = '<@&111111111111111111> '.repeat(20); // ~460 chars of markup
+    const body = 'y'.repeat(800);
+    expect(buildEventDescription(mentions + body, START).split('\n')[0]).toHaveLength(800);
   });
 });

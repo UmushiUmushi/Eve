@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { PermissionFlagsBits } from 'discord.js';
 import type { Guild, Message } from 'discord.js';
-import { extractImageUrl, canManageEvent, resolveDisplayName, EPHEMERAL } from '../discord.js';
+import { extractImageUrl, canManageEvent, resolveDisplayName, stripRoleMentions, EPHEMERAL } from '../discord.js';
 
 function msg(parts: {
   attachments?: { contentType: string | null; url: string }[];
@@ -108,5 +108,47 @@ describe('EPHEMERAL', () => {
   it('uses the flags form rather than the deprecated ephemeral boolean', () => {
     expect(EPHEMERAL).not.toHaveProperty('ephemeral');
     expect(EPHEMERAL.flags).toBeDefined();
+  });
+});
+
+describe('stripRoleMentions', () => {
+  it('removes the trigger role from the front of a message', () => {
+    expect(stripRoleMentions("<@&123> Who's up for boardgame night, tonight at 6pm?"))
+      .toBe("Who's up for boardgame night, tonight at 6pm?");
+  });
+
+  it('removes a mention from mid-sentence without leaving a double space', () => {
+    expect(stripRoleMentions('Come along <@&123> tonight')).toBe('Come along tonight');
+  });
+
+  it('removes a trailing mention', () => {
+    expect(stripRoleMentions('Boardgame night <@&123>')).toBe('Boardgame night');
+  });
+
+  it('removes several mentions', () => {
+    expect(stripRoleMentions('<@&1> <@&2> Game night <@&3>')).toBe('Game night');
+  });
+
+  it('handles a message that is only a mention', () => {
+    expect(stripRoleMentions('<@&123>')).toBe('');
+  });
+
+  it('leaves user and channel mentions alone', () => {
+    // Those are content — a role ping is invocation plumbing.
+    expect(stripRoleMentions('<@&1> ask <@999> in <#555>')).toBe('ask <@999> in <#555>');
+  });
+
+  it('leaves text with no mentions untouched', () => {
+    expect(stripRoleMentions('Game night at 7pm')).toBe('Game night at 7pm');
+  });
+
+  it('preserves line structure', () => {
+    expect(stripRoleMentions('<@&1> Game night\n\nBring snacks!'))
+      .toBe('Game night\n\nBring snacks!');
+  });
+
+  it('does not treat a bare @role as a mention', () => {
+    // Only the resolved <@&id> form is markup; plain text stays as written.
+    expect(stripRoleMentions('ping @Events yourself')).toBe('ping @Events yourself');
   });
 });

@@ -16,12 +16,33 @@ import {
 } from '../util/errors.js';
 import { computeEventWindow } from './timing.js';
 import { contextLogger } from '../util/log.js';
+import { stripRoleMentions } from '../util/discord.js';
 
 export interface CreateEventResult {
   threadId: string;
   threadUrl: string;
   scheduledEventId: string;
   warnings: string[];
+}
+
+const MAX_DESCRIPTION_BODY = 800;
+
+/**
+ * The scheduled event description: the original message, a relative timestamp,
+ * and once the thread exists, a link to it.
+ *
+ * Mentions are stripped before truncating, so the 800-character budget is spent
+ * on content rather than on markup the reader never sees.
+ */
+export function buildEventDescription(
+  messageContent: string,
+  startUnix: number,
+  threadUrl?: string,
+): string {
+  const body = stripRoleMentions(messageContent).substring(0, MAX_DESCRIPTION_BODY);
+  const lines = body ? [body, '', `<t:${startUnix}:R>`] : [`<t:${startUnix}:R>`];
+  if (threadUrl) lines.push(`[Go to Thread](${threadUrl})`);
+  return lines.join('\n');
 }
 
 export function formatCreateResult(threadUrl: string, warnings: string[]): string {
@@ -69,7 +90,7 @@ export async function createEvent(
   let eventUrl: string;
 
   try {
-    const description = `${parsedDetails.description.substring(0, 800)}\n\n<t:${startUnix}:R>`;
+    const description = buildEventDescription(parsedDetails.description, startUnix);
     const common = {
       name: parsedDetails.title,
       description,
@@ -134,7 +155,11 @@ export async function createEvent(
 
   // 7. Update scheduled event description with thread link now that we have the thread ID
   try {
-    const updatedDescription = `${parsedDetails.description.substring(0, 800)}\n\n<t:${startUnix}:R>\n[Go to Thread](https://discord.com/channels/${guildId}/${thread.id})`;
+    const updatedDescription = buildEventDescription(
+      parsedDetails.description,
+      startUnix,
+      `https://discord.com/channels/${guildId}/${thread.id}`,
+    );
     await guild.scheduledEvents.edit(scheduledEventId, { description: updatedDescription });
   } catch (err) {
     log.warn({ err, scheduledEventId }, 'Could not add thread link to scheduled event description');

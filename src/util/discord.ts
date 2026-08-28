@@ -44,6 +44,27 @@ export function extractImageUrl(message: Message | PartialMessage): string | und
   );
 }
 
+/**
+ * Remove role mentions from text destined for a scheduled event description.
+ *
+ * The trigger role mention is how a user invokes Eve, not part of what they are
+ * describing — copying it verbatim into the event puts a stray "@Events" at the
+ * front of every description. Discord renders the mention there, so it reads as
+ * though the event is pinging a role it isn't.
+ *
+ * Strips every role mention rather than only the configured trigger, since a
+ * role ping carries nothing in an event description either way, then tidies the
+ * whitespace the removal leaves behind.
+ */
+export function stripRoleMentions(text: string): string {
+  return text
+    .replace(/<@&\d+>/g, '')
+    // [^\S\n] is horizontal whitespace only — newlines are structure here.
+    .replace(/[^\S\n]{2,}/g, ' ')
+    .replace(/^[^\S\n]+|[^\S\n]+$/gm, '')
+    .trim();
+}
+
 /** Minimal shape shared by the interaction types that gate event management. */
 interface PermissionCheckable {
   user: { id: string };
