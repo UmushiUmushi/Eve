@@ -385,4 +385,6 @@ working one during a rolling restart.
   that the bot health check correctly reports unhealthy when no bot is running.
 - `deploy.yml` (main/tags): the same gates, then publishes **both** `eve` and
   `eve-nlp` to ghcr.io via a build matrix.
-- `audit.yml` (weekly): `npm audit` and `pip-audit`.
+- `audit.yml` (weekly): `npm audit` and `pip-audit`, plus a separate job that
+  re-enables the workflow so GitHub does not switch its schedule off after 60
+  days without activity.
